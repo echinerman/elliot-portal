@@ -16,6 +16,15 @@ The audit-fix source requires coordinated backend, Firestore rules, and frontend
 
 The evidence file needs `projectId`, `captured_at`, `accounts_complete`, `operator: {uid, role}`, `users: [{id,email,auth_uid,deleted}]`, `identities: [{uid,email,emailVerified}]`, `links: [{id,account_id,email}]`, `backups: {firestore,n8n_database,n8n_encryption_key}` with each `verified_at`, `restore_tested`, `pick_endpoint_tested`, `picks_inventory_complete`, and `deadlines` (ISO strings). Inventory must be fresh; backup verification must be within 48 hours. This evidence is operator-verified, not proof inferred from a filename.
 
+## Live Preflight: November 9, 2026
+
+- A fresh private n8n database/config/encryption-key backup is on the VM at `/opt/n8n/backups/security-release-20261109T142109Z`. The custom-format database dump restored successfully into an isolated test database: 19 workflows and 5 encrypted credentials. The temporary databases were removed. Archive integrity and encryption-key presence were checked without printing secrets. This is not a Firestore backup or a full application recovery test; an off-VM recovery copy remains outstanding.
+- A manual, inactive `Security release - Read-only identity inventory` workflow reads projected fields through the existing native Firebase credential. Its private result stays on the VM, outside this repository. It found 41 profiles, no role documents, no account links, and 33 profiles missing `deleted`. Seven profiles are explicitly archived. No identities, roles, ownership links, or archive flags were changed.
+- All eight round deadline fields include timezone information. Of 15 series deadline fields, five contain timezone-less values and ten are empty. Resolve those five values with the operator before enabling strict saves; do not assume UTC.
+- Auth inventory returned HTTP 403, `insufficient authentication scopes`. Complete verified identity review through the signed-in Firebase console or a separately authorized read-only Auth path. Do not silently widen the existing credential's scope.
+- `Playoff - Verified pick save` (`goelliotPicks20261108`) was imported and read back as inactive. No public tunnel route was added, and no pick-save acceptance test has passed yet.
+- Production pages, published rules, existing active workflows, customer records, mail, and subscriptions are unchanged. The gate remains closed pending operator UID verification/bootstrap approval, archive-flag review, deadline review, complete Auth inventory, Firestore backup/recovery, and endpoint acceptance.
+
 ## Behavior changes
 
 - New customers verify their email before the portal creates or claims a profile. The no-access screen can resend verification. Existing unverified customers need the same verification step.
