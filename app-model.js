@@ -35,6 +35,7 @@ export const APP_DEFINITIONS = {
 export function defaultSharedUser(email = '') {
     return {
         email,
+        deleted: false,
         full_name: '',
         created_at: new Date().toISOString(),
         default_app_id: ''

@@ -4,7 +4,7 @@ import {
     formatDate,
     normalizeStrong8kProfile,
     parseDelimitedList
-} from './app-model.js?v=20261027-user-workspace';
+} from './app-model.js?v=20261108-security';
 import {
     buildProviderReconciliationSnapshot,
     buildReconciliationDifferences,
@@ -354,8 +354,11 @@ export function createUserEditor({
 
     async function startConversation(userId) {
         return runProspectAction(userId, async () => {
-            await reloadAdminData();
-            if (!state.users.some(user => user.id === userId && !user.deleted)) throw new Error('This profile is no longer available.');
+            const snapshot = await getDoc(doc(db, 'users', userId));
+            if (!snapshot.exists() || snapshot.data().deleted) throw new Error('This profile is no longer available.');
+            const index = state.users.findIndex(user => user.id === userId);
+            if (index < 0) throw new Error('This profile is no longer available.');
+            state.users[index] = { ...snapshot.data(), id: userId };
             await startProspectConversation(userId);
         });
     }

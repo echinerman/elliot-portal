@@ -497,6 +497,39 @@ export function isRoundLocked(round = {}) {
     return new Date(lockAt).getTime() < Date.now();
 }
 
+export function validatePickSave({ round, series, entries, previous = {}, now }) {
+    const locked = value => {
+        if (['locked', 'complete', 'completed'].includes(String(value.status || '').toLowerCase())) return true;
+        const deadline = value.lock_at || value.pick_deadline;
+        if (!deadline) return false;
+        if (!/(Z|[+-]\d{2}:\d{2})$/i.test(deadline)) throw new Error('Deadline timezone is missing. Contact Elliot.');
+        const time = Date.parse(deadline);
+        if (!Number.isFinite(time)) throw new Error('Invalid deadline. Contact Elliot.');
+        return now >= time;
+    };
+    if (!round || !['open', 'active', 'live'].includes(String(round.status).toLowerCase()) || locked(round)) throw new Error('This round is locked.');
+    if (!Array.isArray(series) || !series.length || series.length > 16 || !Array.isArray(entries) || entries.length !== series.length) throw new Error('Submit one pick for every series.');
+    const seen = new Set();
+    for (const entry of entries) {
+        if (!entry || Object.keys(entry).some(key => !['series_id', 'winner_team_id', 'games'].includes(key)) || seen.has(entry.series_id) || !series.some(item => item.id === entry.series_id)) throw new Error('Invalid or duplicate series pick.');
+        seen.add(entry.series_id);
+    }
+    return series.flatMap(item => {
+        const draft = entries.find(entry => entry.series_id === item.id);
+        const saved = (previous.entries || []).find(entry => entry.series_id === item.id);
+        if (locked(item)) {
+            if ((draft.winner_team_id || '') !== (saved?.winner_team_id || '') || Number(draft.games || 0) !== Number(saved?.games || 0)) throw new Error('A locked series pick changed. Refresh and retry.');
+            return saved ? [saved] : [];
+        }
+        if (![item.home_team_id, item.away_team_id].includes(draft.winner_team_id) || !draft.winner_team_id || !Number.isInteger(draft.games) || draft.games < 4 || draft.games > 7) throw new Error('Choose a valid team and 4 to 7 games.');
+        return [{ ...(saved || {}), series_id: item.id, winner_team_id: draft.winner_team_id, games: draft.games,
+            submitted_at: saved?.submitted_at || new Date(now).toISOString(), updated_at: new Date(now).toISOString(),
+            winner_points_awarded: saved?.winner_points_awarded || 0, games_points_awarded: saved?.games_points_awarded || 0,
+            series_points_total: saved?.series_points_total || 0, winner_eligibility: saved?.winner_eligibility ?? true,
+            games_eligibility: saved?.games_eligibility ?? true, eligibility_reason: saved?.eligibility_reason || '' }];
+    });
+}
+
 export function isRoundRevealed(round = {}, pool = {}) {
     if (!round) return false;
     if (pool.pick_visibility === PLAYOFF_PICK_VISIBILITY.ALWAYS) return true;

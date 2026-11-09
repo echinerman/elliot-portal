@@ -1,4 +1,4 @@
-import { CONFIG } from './config.js?v=20261103-inbox-live';
+import { CONFIG } from './config.js?v=20261108-security';
 import { bindPortalSupport } from './portal-support.js?v=20261102-inbox';
 import {
     APP_DEFINITIONS,
@@ -9,7 +9,7 @@ import {
     formatDate,
     getSetupNotesValue,
     normalizeStrong8kProfile
-} from './app-model.js?v=20261027-user-workspace';
+} from './app-model.js?v=20261108-security';
 import {
     formatStrong8kDuration,
     isSelectableStrong8kRenewal,
@@ -42,6 +42,7 @@ import {
     getAuth,
     onAuthStateChanged,
     sendPasswordResetEmail,
+    sendEmailVerification,
     signInWithEmailAndPassword,
     signOut
 } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
@@ -432,14 +433,7 @@ async function hydrateSession(user) {
     syncPortalChrome();
 }
 
-function isConfiguredAdminEmail(email) {
-    const normalizedEmail = String(email || '').trim().toLowerCase();
-    return Boolean(normalizedEmail) && Array.isArray(CONFIG.ADMIN_EMAILS)
-        && CONFIG.ADMIN_EMAILS.some(candidate => String(candidate || '').trim().toLowerCase() === normalizedEmail);
-}
-
 async function resolvePlatformAdmin(user) {
-    if (isConfiguredAdminEmail(user?.email)) return true;
     try {
         const roleSnap = await getDoc(doc(db, 'roles', user.uid));
         return roleSnap.exists() && roleSnap.data().platform_admin === true;
@@ -530,9 +524,15 @@ async function openApp(appId) {
 }
 
 async function loadSharedUser(user) {
+    if (!user.emailVerified && !await resolvePlatformAdmin(user)) {
+        throw new Error('Verify your email, then sign out and sign in again to load or claim your profile.');
+    }
     const linkRef = doc(db, 'account_links', user.uid);
     const linkSnap = await getDoc(linkRef);
     let accountId = linkSnap.exists() ? String(linkSnap.data().account_id || '') : '';
+    if (accountId && accountId !== user.uid && (!user.emailVerified || linkSnap.data().email !== user.email)) {
+        throw new Error('Verify your email before accessing this linked account. Contact Elliot if the account link is incorrect.');
+    }
 
     if (!accountId) {
         const directUserRef = doc(db, 'users', user.uid);
@@ -548,10 +548,6 @@ async function loadSharedUser(user) {
                     email: user.email,
                     created_at: new Date().toISOString()
                 });
-                await updateDoc(doc(db, 'users', accountId), {
-                    auth_uid: user.uid,
-                    claimed_at: new Date().toISOString()
-                });
             }
         }
     }
@@ -559,6 +555,7 @@ async function loadSharedUser(user) {
     state.accountId = accountId;
     const accountRef = doc(db, 'users', accountId);
     const accountSnap = await getDoc(accountRef);
+    if (accountSnap.exists() && accountSnap.data().deleted) throw new Error('This account is archived. Contact Elliot to restore access.');
     if (!accountSnap.exists()) {
         const newUser = {
             ...defaultSharedUser(user.email),
@@ -578,9 +575,9 @@ async function loadSharedUser(user) {
 }
 
 async function findClaimableAccount(email, uid) {
-    if (!email) return null;
+    if (!email || !state.authUser?.emailVerified) return null;
     try {
-        const accountQuery = query(collection(db, 'users'), where('email', '==', email));
+        const accountQuery = query(collection(db, 'users'), where('email', '==', email), where('deleted', '==', false));
         const results = await getDocs(accountQuery);
         const match = results.docs.find(item => {
             if (item.id === uid) return false;
@@ -690,7 +687,11 @@ function bindAuthForms() {
         event.preventDefault();
         const email = byId('reg-email').value.trim();
         const password = byId('reg-pass').value;
-        await submit(event.currentTarget, 'Creating account...', () => createUserWithEmailAndPassword(auth, email, password));
+        await submit(event.currentTarget, 'Creating account...', async () => {
+            const result = await createUserWithEmailAndPassword(auth, email, password);
+            await sendEmailVerification(result.user);
+            feedback('Account created. Verify your email using the link in your inbox, then sign in again to claim an existing profile.', 'success');
+        });
     });
 
     byId('forgot-password-link').addEventListener('click', async event => {
@@ -784,6 +785,16 @@ function bindNoAccessEvents() {
 function bindSharedActions() {
     byId('switcher-signout-btn').addEventListener('click', () => signOut(auth));
     byId('no-access-signout-btn').addEventListener('click', () => signOut(auth));
+    byId('resend-verification-btn').addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            if (!auth.currentUser) throw new Error('Sign in first.');
+            await sendEmailVerification(auth.currentUser);
+            showToast('Verification email requested. Check your inbox, then sign out and sign in again.');
+        } catch (error) { showToast(error.message || 'Verification email could not be sent.', 'error'); }
+        finally { button.disabled = false; }
+    });
 
     document.querySelectorAll('[data-action="app-home"]').forEach(button => {
         button.addEventListener('click', async () => {
@@ -1526,8 +1537,7 @@ async function ensurePlayoffSelfServeAccess(uid, email) {
         throw new Error('This playoff account is disabled. Contact Elliot to restore access.');
     }
 
-    await setDoc(doc(db, 'users', uid), {
-        email,
+    await setDoc(doc(db, 'users', state.accountId || uid), {
         default_app_id: APP_IDS.PLAYOFF
     }, { merge: true });
 
@@ -1544,7 +1554,7 @@ async function ensurePlayoffSelfServeAccess(uid, email) {
 
     const sharedUser = state.sharedUser || defaultSharedUser(email);
     const memberRef = doc(db, 'playoff_pools', pool.id, 'members', uid);
-    await setDoc(memberRef, {
+    if (!(await getDoc(memberRef)).exists()) await setDoc(memberRef, {
         uid,
         email,
         display_name: sharedUser.full_name || email.split('@')[0] || 'Pool Member',
@@ -1552,7 +1562,7 @@ async function ensurePlayoffSelfServeAccess(uid, email) {
     }, { merge: true });
 
     const paymentRef = doc(db, 'playoff_pools', pool.id, 'payments', uid);
-    await setDoc(paymentRef, {
+    if (!(await getDoc(paymentRef)).exists()) await setDoc(paymentRef, {
         member_uid: uid,
         amount_due: Number(pool.entry_fee_default ?? 0) || 0
     }, { merge: true });
@@ -1899,221 +1909,6 @@ function buildPlayoffPaymentLink() {
     const subject = encodeURIComponent(`Playoff Pool Payment (${state.authUser.email})`);
     const body = encodeURIComponent(`Hi Elliot,\n\nI have sent my playoff pool entry payment of ${formatCurrency(dueAmount)}.\n\nAccount email: ${state.authUser.email}\nTeam name: ${state.playoff.member?.team_name || ''}\n\nThanks!`);
     return `mailto:${CONFIG.PAYMENT_EMAIL}?subject=${subject}&body=${body}`;
-}
-
-function getPoolRulesSourceTextLegacy() {
-    const description = String(state.playoff.pool?.description || '').trim();
-    if (description) {
-        return description;
-    }
-
-    return [
-        'Sign up + join',
-        '',
-        'Open the pool link, create an account, then follow the on-screen instructions. If you can see the Playoff Pool page, you’re in.',
-        '',
-        'Hard deadline (payment + picks)',
-        '',
-        'You must be PAID ($25 entry fee) and have ALL Round 1 picks saved before puck drop of Game 1:',
-        'Saturday, April 18, 2026 — 3:00 PM ET (Hurricanes vs Senators).',
-        'No pay = no picks. If you’re unpaid at puck drop, you’re done for the year.',
-        '',
-        'Payment',
-        '',
-        'Entry fee is $25.',
-        'Pay using the instructions in the app. Add your team name in the note so it matches up without a forensic audit.',
-        '',
-        'Team name (scoreboard name)',
-        '',
-        'Pick the name you want shown on the standings board (max 40 characters).',
-        'Set it early so people know who’s who before the chaos starts.',
-        '',
-        'Making picks',
-        '',
-        'For every series, you choose:',
-        'the series winner (click the logo), and',
-        'the exact series length (4–7 games).',
-        'You can edit picks up until the deadline. After that, they lock.',
-        '',
-        'Scoring (it doubles each round)',
-        '',
-        'Each series has two ways to score:',
-        'Winner = points',
-        'Exact games = points',
-        'Points by round:',
-        'Round 1: Winner 2, Games 1',
-        'Round 2: Winner 4, Games 2',
-        'Round 3: Winner 8, Games 4',
-        'Round 4: Winner 16, Games 8',
-        '',
-        'Prize pool + payouts (Top 3 + Pity)',
-        '',
-        'Prize pool = the money collected from paid entries.',
-        'Payout template: 1st / 2nd / 3rd / Pity.',
-        'Payout amounts scale with the pot and are shown in the app.',
-        '',
-        'Ties (golf-style payout splits)',
-        '',
-        'If there’s a tie in a paying position, we combine the money for the tied places and split it evenly, then skip the next place(s).',
-        'Example: tie for 2nd → (2nd + 3rd money) split evenly between the tied entries → next payout position becomes 4th.',
-        '',
-        'Admin reality clause',
-        '',
-        'If the NHL updates results, corrections happen, and scores may be rescored. The standings follow the official outcomes, not vibes.'
-    ].join('\n');
-}
-
-function parsePoolRulesSectionsLegacy(rawText = '') {
-    return String(rawText || '')
-        .split(/\r?\n\s*\r?\n/)
-        .map(block => block
-            .split(/\r?\n/)
-            .map(line => line.trim())
-            .filter(Boolean))
-        .filter(lines => lines.length)
-        .map(lines => ({
-            heading: lines[0],
-            lines: lines.slice(1)
-        }));
-}
-
-function buildPoolRulesMarkupLegacy() {
-    const sections = parsePoolRulesSectionsLegacy(getPoolRulesSourceTextLegacy());
-    if (!sections.length) {
-        return '<p class="text-sm leading-[1.4] text-slate-300">Pool rules will appear here once they are posted.</p>';
-    }
-
-    return `
-        <div class="space-y-5">
-            ${sections.map(section => renderPoolRulesSectionLegacy(section)).join('')}
-        </div>
-    `;
-}
-
-function renderPoolRulesSectionLegacy(section) {
-    const heading = String(section.heading || '');
-    const lines = Array.isArray(section.lines) ? section.lines : [];
-    const accentClass = getRulesHeadingAccentClassLegacy(heading);
-
-    if (heading === 'Scoring (it doubles each round)') {
-        return renderScoringRulesSection(heading, lines, accentClass);
-    }
-
-    if (heading === 'Ties (golf-style payout splits)') {
-        return renderTiebreakRulesSection(heading, lines, accentClass);
-    }
-
-    if (heading === 'Hard deadline (payment + picks)') {
-        return renderDeadlineRulesSection(heading, lines, accentClass);
-    }
-
-    return `
-        <section class="space-y-3 rounded-[1.1rem] border border-white/10 bg-white/[0.03] p-4">
-            <div>
-                <p class="text-[11px] font-bold uppercase tracking-[0.3em] ${accentClass}">${escapeHtml(heading)}</p>
-            </div>
-            <div class="space-y-2 text-sm leading-[1.4] text-slate-200">
-                ${renderPoolRulesBody(lines)}
-            </div>
-        </section>
-    `;
-}
-
-function renderPoolRulesBody(lines = []) {
-    if (!lines.length) {
-        return '';
-    }
-
-    if (lines[0].endsWith(':') && lines.length > 1) {
-        const intro = lines[0];
-        const listItems = lines.slice(1);
-        return `
-            <p>${escapeHtml(intro)}</p>
-            <ul class="space-y-1.5 pl-5 text-slate-300 list-disc">
-                ${listItems.map(line => `<li>${escapeHtml(line)}</li>`).join('')}
-            </ul>
-        `;
-    }
-
-    return lines.map(line => `<p>${escapeHtml(line)}</p>`).join('');
-}
-
-function renderDeadlineRulesSection(heading, lines, accentClass) {
-    const intro = lines[0] || '';
-    const deadlineLine = lines[1] || '';
-    const warningLine = lines[2] || '';
-
-    return `
-        <section class="space-y-3 rounded-[1.1rem] border border-amber-300/30 bg-amber-300/10 p-4">
-            <div>
-                <p class="text-[11px] font-bold uppercase tracking-[0.3em] ${accentClass}">${escapeHtml(heading)}</p>
-            </div>
-            <div class="space-y-2 text-sm leading-[1.4] text-slate-100">
-                ${intro ? `<p>${escapeHtml(intro)}</p>` : ''}
-                ${deadlineLine ? `<div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 font-semibold text-white">${escapeHtml(deadlineLine)}</div>` : ''}
-                ${warningLine ? `<div class="rounded-2xl border border-rose-300/30 bg-rose-400/10 px-4 py-3 font-semibold text-rose-100">${escapeHtml(warningLine)}</div>` : ''}
-            </div>
-        </section>
-    `;
-}
-
-function renderScoringRulesSection(heading, lines, accentClass) {
-    const roundRows = lines.filter(line => /^Round\s+\d+:/i.test(line));
-    const introLines = lines.filter(line => !/^Round\s+\d+:/i.test(line));
-
-    return `
-        <section class="space-y-3 rounded-[1.1rem] border border-white/10 bg-white/[0.03] p-4">
-            <div>
-                <p class="text-[11px] font-bold uppercase tracking-[0.3em] ${accentClass}">${escapeHtml(heading)}</p>
-            </div>
-            <div class="space-y-2 text-sm leading-[1.4] text-slate-200">
-                ${renderPoolRulesBody(introLines)}
-            </div>
-            <div class="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-                ${roundRows.map(line => {
-                    const [roundLabel, details] = line.split(':');
-                    return `
-                        <div class="rounded-2xl border border-white/10 bg-slate-950/55 px-4 py-3">
-                            <p class="text-[11px] font-bold uppercase tracking-[0.22em] text-slate-400">${escapeHtml(roundLabel || '')}</p>
-                            <p class="mt-1 text-sm font-semibold leading-[1.35] text-white">${escapeHtml((details || '').trim())}</p>
-                        </div>
-                    `;
-                }).join('')}
-            </div>
-        </section>
-    `;
-}
-
-function renderTiebreakRulesSection(heading, lines, accentClass) {
-    const exampleLine = lines.find(line => /^Example:/i.test(line)) || '';
-    const baseLines = lines.filter(line => line !== exampleLine);
-
-    return `
-        <section class="space-y-3 rounded-[1.1rem] border border-white/10 bg-white/[0.03] p-4">
-            <div>
-                <p class="text-[11px] font-bold uppercase tracking-[0.3em] ${accentClass}">${escapeHtml(heading)}</p>
-            </div>
-            <div class="space-y-2 text-sm leading-[1.4] text-slate-200">
-                ${renderPoolRulesBody(baseLines)}
-            </div>
-            ${exampleLine ? `
-                <div class="rounded-2xl border border-sky-300/25 bg-sky-400/10 px-4 py-3">
-                    <p class="text-[11px] font-bold uppercase tracking-[0.22em] text-sky-200">Example</p>
-                    <p class="mt-1 text-sm leading-[1.4] text-slate-100">${escapeHtml(exampleLine.replace(/^Example:\s*/i, ''))}</p>
-                </div>
-            ` : ''}
-        </section>
-    `;
-}
-
-function getRulesHeadingAccentClassLegacy(heading = '') {
-    if (heading === 'Hard deadline (payment + picks)') return 'text-amber-300';
-    if (heading === 'Payment') return 'text-amber-300';
-    if (heading === 'Scoring (it doubles each round)') return 'text-emerald-300';
-    if (heading === 'Prize pool + payouts (Top 3 + Pity)') return 'text-fuchsia-200';
-    if (heading === 'Ties (golf-style payout splits)') return 'text-sky-300';
-    if (heading === 'Admin reality clause') return 'text-rose-200';
-    return 'text-emerald-300';
 }
 
 function getPoolRulesSourceText() {
@@ -3949,67 +3744,29 @@ async function savePlayoffTeamName() {
 
 async function submitPlayoffPicks() {
     if (!state.playoff.pool || !state.playoff.currentRound) return;
-    if (state.playoff.isLocked) {
-        showToast('This round is locked', 'error');
-        return;
-    }
-
-    if (!normalizeTeamNameValue(state.playoff.member?.team_name || '')) {
-        showToast('Save your team name before saving picks.', 'error');
-        return;
-    }
-
-    if (!isTeamNameLockedForMember() && isTeamNameDirty()) {
-        showToast('Save your team name change before saving picks.', 'error');
-        return;
-    }
-
-    const now = new Date().toISOString();
+    if (state.playoff.isLocked) { showToast('This round is locked', 'error'); return; }
+    if (!hasReadyTeamNameForPicks()) { showToast('Save your team name before saving picks.', 'error'); return; }
     const entries = state.playoff.series.map(series => {
-        const seriesLocked = isSeriesLocked(series);
-        // For locked series, preserve the existing saved pick rather than overwriting with draft
-        const existingEntry = seriesLocked
-            ? state.playoff.currentPick?.entries?.find(e => e.series_id === series.id)
-            : null;
-        return {
-            series_id: series.id,
-            winner_team_id: existingEntry?.winner_team_id || state.playoff.draft[series.id]?.winner_team_id || '',
-            games: Number(existingEntry?.games || state.playoff.draft[series.id]?.games || 0),
-            submitted_at: existingEntry?.submitted_at || now,
-            updated_at: now,
-            winner_points_awarded: existingEntry?.winner_points_awarded || 0,
-            games_points_awarded: existingEntry?.games_points_awarded || 0,
-            series_points_total: existingEntry?.series_points_total || 0,
-            winner_eligibility: existingEntry?.winner_eligibility ?? true,
-            games_eligibility: existingEntry?.games_eligibility ?? true,
-            eligibility_reason: existingEntry?.eligibility_reason || ''
-        };
+        const saved = isSeriesLocked(series) ? state.playoff.currentPick?.entries?.find(entry => entry.series_id === series.id) : null;
+        const entry = saved || state.playoff.draft[series.id] || {};
+        return { series_id: series.id, winner_team_id: entry.winner_team_id || '', games: Number(entry.games || 0) };
     });
-
-    // Only require picks for series that aren't individually locked
-    const invalid = entries.some(entry => {
-        const series = state.playoff.series.find(s => s.id === entry.series_id);
-        if (series && isSeriesLocked(series)) return false; // locked series don't need a pick
-        return !entry.winner_team_id || !entry.games;
-    });
-    if (invalid) {
-        showToast('Complete all open series picks before saving', 'error');
-        return;
-    }
-
-    const pickRef = doc(db, 'playoff_pools', state.playoff.poolId, 'rounds', state.playoff.currentRound.id, 'picks', state.authUser.uid);
-    await setDoc(pickRef, {
-        pool_id: state.playoff.poolId,
-        round_id: state.playoff.currentRound.id,
-        entries,
-        submitted_at: state.playoff.currentPick?.submitted_at || new Date().toISOString(),
-        updated_at: now,
-        team_name: state.playoff.member?.team_name || '',
-        round_total: state.playoff.currentPick?.round_total || 0
-    }, { merge: true });
-
-    showToast('Playoff picks saved');
-    await loadPlayoffApp();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    const button = byId('playoff-submit-btn');
+    button.disabled = true;
+    try {
+        const response = await fetch(CONFIG.PLAYOFF_PICKS_WEBHOOK, { method: 'POST', signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+                idToken: await auth.currentUser.getIdToken(), poolId: state.playoff.poolId, roundId: state.playoff.currentRound.id, entries
+            }) });
+        const result = await response.json();
+        if (!response.ok || result.ok !== true) throw new Error(result.message || 'Picks could not be saved. Refresh and retry.');
+        showToast('Playoff picks saved');
+        await loadPlayoffApp();
+    } catch (error) {
+        showToast(error.name === 'AbortError' ? 'Save outcome is unknown. Refresh your picks before retrying.' : error.message, 'error');
+    } finally { clearTimeout(timeout); button.disabled = state.playoff.isLocked; }
 }
 
 function buildPayoutStatusText() {

@@ -11,7 +11,12 @@ const workflow = JSON.parse(execFileSync(
 const nodeCode = name => workflow.nodes.find(node => node.name === name).parameters.jsCode;
 
 function runCode(name, json, nodeValues = {}) {
-    const lookup = nodeName => ({ item: { json: nodeValues[nodeName] || {} } });
+    const root = 'projects/elliotvip/databases/(default)/documents';
+    const context = { body: [
+        { found: { name: root + '/users/profile-1', updateTime: '2026-01-01T00:00:00Z', fields: { email: { stringValue: 'friend@example.com' } } } },
+        { found: { name: root + '/strong8k_profiles/profile-1', updateTime: '2026-01-01T00:00:00Z', fields: { licenses: { arrayValue: { values: [{ mapValue: { fields: { id: { stringValue: 'license-1' }, username_8k: { stringValue: 'synthetic' }, password_8k: { stringValue: 'synthetic' } } } }] } } } } }
+    ] };
+    const lookup = nodeName => ({ item: { json: nodeValues[nodeName] || (nodeName === 'Read renewal context' ? context : {}) } });
     return new Function('$json', '$', nodeCode(name))(json, lookup)[0].json;
 }
 
@@ -31,6 +36,14 @@ test('uses a POST production webhook and does not retain execution payloads', ()
     assert.equal(webhook.parameters.responseMode, 'responseNode');
     assert.equal(workflow.settings.saveDataSuccessExecution, 'none');
     assert.equal(workflow.settings.saveDataErrorExecution, 'none');
+});
+
+test('renewal intake rejects an unknown license and requires a commit acknowledgement', () => {
+    assert.equal(runCode('Prepare request', { ok: true, name: '1 Year', price: 70, duration_months: 12, kind: 'renewal' }, {
+        'Authorize membership': { ...account, licenseId: 'not-their-license' }
+    }).code, 'LICENSE_NOT_AVAILABLE');
+    assert.equal(runCode('Normalize commit', {}, { 'Prepare request': { commitBody: { writes: [{}, {}] } } }).code, 'COMMIT_UNCONFIRMED');
+    assert.equal(runCode('Normalize identity', { users: [{ localId: 'u', email: 'u@example.com', emailVerified: false }] }).ok, false);
 });
 
 test('derives credits from duration and ignores any mismatched catalog credits', () => {
@@ -104,11 +117,11 @@ test('builds one atomic request-and-lock commit without license credentials', ()
         'Authorize membership': { ...account, productId: '3_month' }
     });
 
-    assert.equal(result.commitBody.writes.length, 2);
-    assert.equal(result.commitBody.writes[0].currentDocument.exists, false);
-    assert.equal(result.commitBody.writes[1].currentDocument.exists, false);
-    assert.match(result.commitBody.writes[0].update.name, /strong8k_renewal_requests/);
-    assert.match(result.commitBody.writes[1].update.name, /strong8k_renewal_request_locks/);
+    assert.equal(result.commitBody.writes.length, 4);
+    assert.equal(result.commitBody.writes[2].currentDocument.exists, false);
+    assert.equal(result.commitBody.writes[3].currentDocument.exists, false);
+    assert.match(result.commitBody.writes[2].update.name, /strong8k_renewal_requests/);
+    assert.match(result.commitBody.writes[3].update.name, /strong8k_renewal_request_locks/);
     assert.doesNotMatch(JSON.stringify(result), /password_8k|m3u_url_8k|epg_url_8k/);
 });
 

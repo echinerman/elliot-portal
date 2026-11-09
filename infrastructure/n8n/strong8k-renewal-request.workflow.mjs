@@ -28,7 +28,7 @@ return [{ json: { ok: true, idToken, productId, licenseId } }];`;
 const normalizeIdentityCode = `
 const request = $('Parse request').item.json;
 const user = Array.isArray($json.users) ? $json.users[0] : null;
-if (!user?.localId || !user?.email) {
+if (!user?.localId || !user?.email || !user.emailVerified || user.disabled) {
   return [{ json: { ok: false, httpStatus: 401, code: 'UNAUTHORIZED', message: 'Your session could not be verified. Sign in again and retry.' } }];
 }
 return [{ json: {
@@ -42,6 +42,9 @@ return [{ json: {
 const resolveAccountCode = `
 const identity = $('Normalize identity').item.json;
 const linkedAccountId = String($json?.fields?.account_id?.stringValue || '').trim();
+if (linkedAccountId && $json.fields.email?.stringValue !== identity.email) {
+  return [{ json: { ok: false, httpStatus: 403, message: 'Your account link needs administrator review.' } }];
+}
 const accountId = linkedAccountId || identity.uid;
 if (!/^[A-Za-z0-9_-]{1,128}$/.test(accountId)) {
   return [{ json: { ok: false, httpStatus: 403, code: 'ACCOUNT_NOT_AVAILABLE', message: 'Your Strong8K account link could not be verified.' } }];
@@ -78,6 +81,15 @@ return [{ json: { ...fields, ok: true, source: '${source}' } }];`;
 const prepareRequestCode = `
 const account = $('Authorize membership').item.json;
 const product = $json;
+const records = $('Read renewal context').item.json.body;
+const findRecord = suffix => Array.isArray(records) ? records.find(item => item.found?.name?.endsWith(suffix))?.found : null;
+const user = findRecord('/users/' + account.accountId);
+const profile = findRecord('/strong8k_profiles/' + account.accountId);
+const uf = user?.fields;
+const license = profile?.fields?.licenses?.arrayValue?.values?.find(item => item.mapValue?.fields?.id?.stringValue === account.licenseId)?.mapValue?.fields;
+if (!user?.updateTime || !profile?.updateTime || !uf || uf.deleted?.booleanValue || uf.email?.stringValue?.toLowerCase() !== account.email || (uf.auth_uid?.stringValue && uf.auth_uid.stringValue !== account.uid) || !license?.username_8k?.stringValue?.trim() || !license?.password_8k?.stringValue) {
+  return [{json:{ok:false,httpStatus:403,code:'LICENSE_NOT_AVAILABLE',message:'This license or account could not be verified. Contact Elliot.'}}];
+}
 const allowedDurations = [1, 3, 6, 12];
 const allowedDuration = value => allowedDurations.includes(Number(value || 0)) ? Number(value) : 0;
 function inferDuration(value) {
@@ -116,7 +128,7 @@ const request = {
   created_at: createdAt,
   customer_reported_at: createdAt,
   request_version: 1,
-  license_reference_verified: false
+  license_reference_verified: true
 };
 const value = {
   string: data => ({ stringValue: String(data) }),
@@ -140,7 +152,7 @@ const requestFields = {
   created_at: value.timestamp(request.created_at),
   customer_reported_at: value.timestamp(request.customer_reported_at),
   request_version: value.integer(request.request_version),
-  license_reference_verified: value.boolean(false)
+  license_reference_verified: value.boolean(true)
 };
 const lockFields = {
   request_id: value.string(requestId),
@@ -155,6 +167,8 @@ return [{ json: {
   request,
   commitBody: {
     writes: [
+      { verify: user.name, currentDocument: { updateTime: user.updateTime } },
+      { verify: profile.name, currentDocument: { updateTime: profile.updateTime } },
       {
         update: { name: base + 'strong8k_renewal_requests/' + requestId, fields: requestFields },
         currentDocument: { exists: false }
@@ -175,6 +189,9 @@ if ($json?.error) {
     return [{ json: { ok: false, httpStatus: 409, code: 'DUPLICATE_REQUEST', message: 'A renewal request is already waiting for this license.' } }];
   }
   return [{ json: { ok: false, httpStatus: 424, code: 'REQUEST_STORE_UNAVAILABLE', message: 'The renewal request could not be saved. Nothing was submitted; please retry.' } }];
+}
+if (!$json.commitTime || $json.writeResults?.length !== prepared.commitBody.writes.length) {
+  return [{json:{ok:false,httpStatus:503,code:'COMMIT_UNCONFIRMED',message:'Save outcome is unknown. Check your requests before retrying.'}}];
 }
 return [{ json: { ok: true, request: prepared.request } }];`;
 
@@ -317,6 +334,16 @@ const workflow = {
         },
         ifNode('membership-active', 'Membership active?', [1160, -360]),
         {
+            id: 'read-renewal-context', name: 'Read renewal context', type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2,
+            position: [1260, -360], onError: 'continueRegularOutput', credentials: firebaseCredential,
+            parameters: {
+                method: 'POST', url: 'https://firestore.googleapis.com/v1/projects/elliotvip/databases/(default)/documents:batchGet',
+                authentication: 'predefinedCredentialType', nodeCredentialType: 'googleApi', sendBody: true, contentType: 'json', specifyBody: 'json',
+                jsonBody: "={{ { documents: ['users/', 'strong8k_profiles/'].map(p => 'projects/elliotvip/databases/(default)/documents/' + p + $('Authorize membership').item.json.accountId) } }}",
+                options: { timeout: 15000, response: { response: { fullResponse: true, neverError: true, responseFormat: 'json' } } }
+            }
+        },
+        {
             id: 'read-canonical-product',
             name: 'Read canonical product',
             type: 'n8n-nodes-base.httpRequest',
@@ -324,7 +351,7 @@ const workflow = {
             position: [1380, -480],
             onError: 'continueRegularOutput',
             parameters: {
-                url: '=https://firestore.googleapis.com/v1/projects/elliotvip/databases/(default)/documents/strong8k_products/{{ encodeURIComponent($json.productId) }}',
+                url: '=https://firestore.googleapis.com/v1/projects/elliotvip/databases/(default)/documents/strong8k_products/{{ encodeURIComponent($(\'Authorize membership\').item.json.productId) }}',
                 authentication: 'predefinedCredentialType',
                 nodeCredentialType: 'googleApi',
                 options: { timeout: 15000 }
@@ -441,7 +468,8 @@ const workflow = {
         'Account valid?': { main: [[{ node: 'Read Strong8K membership', type: 'main', index: 0 }], [{ node: 'Respond error', type: 'main', index: 0 }]] },
         'Read Strong8K membership': { main: [[{ node: 'Authorize membership', type: 'main', index: 0 }]] },
         'Authorize membership': { main: [[{ node: 'Membership active?', type: 'main', index: 0 }]] },
-        'Membership active?': { main: [[{ node: 'Read canonical product', type: 'main', index: 0 }], [{ node: 'Respond error', type: 'main', index: 0 }]] },
+        'Membership active?': { main: [[{ node: 'Read renewal context', type: 'main', index: 0 }], [{ node: 'Respond error', type: 'main', index: 0 }]] },
+        'Read renewal context': { main: [[{ node: 'Read canonical product', type: 'main', index: 0 }]] },
         'Read canonical product': { main: [[{ node: 'Normalize canonical product', type: 'main', index: 0 }]] },
         'Normalize canonical product': { main: [[{ node: 'Canonical product found?', type: 'main', index: 0 }]] },
         'Canonical product found?': { main: [[{ node: 'Prepare request', type: 'main', index: 0 }], [{ node: 'Read legacy product', type: 'main', index: 0 }]] },

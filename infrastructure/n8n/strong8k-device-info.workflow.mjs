@@ -26,7 +26,7 @@ return [{ json: { ok: true, idToken, profileId, licenseId } }];`;
 const normalizeIdentityCode = `
 const request = $('Parse request').item.json;
 const user = Array.isArray($json.users) ? $json.users[0] : null;
-if (!user?.localId || !user?.email) {
+if (!user?.localId || !user?.email || user.disabled) {
   return [{ json: { ok: false, httpStatus: 401, code: 'UNAUTHORIZED', message: 'The admin session could not be verified.' } }];
 }
 return [{ json: {
@@ -40,8 +40,7 @@ return [{ json: {
 const authorizeAdminCode = `
 const identity = $('Normalize identity').item.json;
 const roleValue = $json?.fields?.platform_admin?.booleanValue === true;
-const configuredEmail = identity.email === 'e.chinerman@gmail.com';
-if (!roleValue && !configuredEmail) {
+if (!roleValue) {
   return [{ json: { ok: false, httpStatus: 403, code: 'UNAUTHORIZED', message: 'This account is not authorized for Strong8K administration.' } }];
 }
 return [{ json: { ...identity, ok: true } }];`;

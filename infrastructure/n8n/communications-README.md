@@ -94,6 +94,14 @@ The directory and conversation view show the latest 100 rows/messages. Direct li
 
 The installed n8n CLI warns that Postgres 16 is compatibility-only and recommends 17 or newer. Treat that as a separate planned infrastructure upgrade, not a hidden part of inbox deployment.
 
+### Audit-fix release coordination
+
+See the root README's rollout gate before replacing any active worker. The support operation now requires verified Firebase email and validates linked-account email/UID and archive state. Deploy it with the portal's verification flow; do not infer role ownership from email alone.
+
+The renewal notification worker scans at most 20 requests per pass and saves `renewal_scan_offset` in the existing runtime document. Completed pages advance; the end wraps to zero. Processed messages still use their existing ingest locks, so retries cannot duplicate notifications. No backfill or new index is needed. A new request may wait for a bounded scan cycle rather than appearing immediately.
+
+The trusted playoff pick workflow is generated separately by `playoff-picks.workflow.mjs`. It uses the existing Firebase native credential and replay adapter, logs no payloads, and must be tested before direct pick writes are denied by rules. Generate the communications bundle after deploying the source changes so the embedded support verification and renewal scan fixes are included. Merely updating source files does not update running n8n workers.
+
 ## Verification Commands
 
 ```powershell

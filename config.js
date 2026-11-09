@@ -19,7 +19,6 @@ export const CONFIG = {
     },
 
     // Business Logic
-    ADMIN_EMAILS: ["e.chinerman@gmail.com"],
     SUPPORT_EMAIL: "info@goelliot.vip",
     PAYMENT_EMAIL: "e.chinerman@gmail.com",
     CONTACT_LINK: "mailto:info@goelliot.vip",
@@ -28,6 +27,7 @@ export const CONFIG = {
     PORTAL_SUPPORT_WEBHOOK: "https://automation.goelliot.vip/webhook/portal-support-message",
     STRONG8K_DEVICE_INFO_WEBHOOK: "https://automation.goelliot.vip/webhook/strong8k-device-info",
     STRONG8K_RENEWAL_REQUEST_WEBHOOK: "https://automation.goelliot.vip/webhook/strong8k-renewal-request",
+    PLAYOFF_PICKS_WEBHOOK: "https://automation.goelliot.vip/webhook/playoff-picks",
 
     // UI Constants
     CURRENCY_SYMBOL: "$",

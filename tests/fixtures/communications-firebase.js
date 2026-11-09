@@ -1,5 +1,5 @@
 const threadId = 'comm_fixture_thread_0001';
-const user = { uid: 'fixture-admin', email: 'e.chinerman@gmail.com', getIdToken: async () => 'synthetic-test-token' };
+const user = { uid: 'fixture-admin', email: 'e.chinerman@gmail.com', emailVerified: true, getIdToken: async () => 'synthetic-test-token' };
 const data = new Map(Object.entries({
     'roles/fixture-admin': { platform_admin: true },
     'users/fixture-admin': { full_name: 'Demo operator', email: 'e.chinerman@gmail.com', default_app_id: 'strong8k' },
@@ -54,6 +54,7 @@ async function authAction(kind, email) {
     return { user };
 }
 export const sendPasswordResetEmail = async (_, email) => authAction('reset', email);
+export const sendEmailVerification = async () => {};
 export const signInWithEmailAndPassword = async (_, email) => authAction('login', email);
 export const createUserWithEmailAndPassword = async (_, email) => authAction('register', email);
 export const doc = (_, ...parts) => ({ path: parts.join('/'), kind: 'doc' });

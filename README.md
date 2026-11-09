@@ -1,1 +1,39 @@
 # elliot-portal
+
+Private Firebase-backed customer portal and operator console. Static pages are hosted by GitHub Pages; credential-bearing endpoints and email workers run in n8n behind an exact-path Cloudflare Tunnel allowlist. No package install is required to serve the pages.
+
+## Security release: rollout gate
+
+The audit-fix source requires coordinated backend, Firestore rules, and frontend deployment. Do not push the dependent pages to the live hosting branch before the backend is ready.
+
+1. Verify the signed-in operator's **Firebase UID** has `roles/{uid}.platform_admin: true`. Email is no longer an admin fallback. Do not guess a UID or auto-promote matching email records.
+2. Privately inventory Firebase Auth identities, `users`, `account_links`, and playoff round/series deadlines. Review links against verified email and any pinned `auth_uid`; resolve mismatches manually. Active profiles need explicit `deleted: false` for claiming queries. Do not reactivate archived profiles or bulk-relink accounts. Resolve timezone-less legacy deadlines with the operator; do not append `Z` to a local clock value.
+3. Verify recent Firestore, n8n database, and n8n encryption-key backups and a controlled recovery test. Keep the exports and key outside this repository.
+4. Run local unit, browser, and Firestore-emulator tests. Generate inactive backend bundles with `node infrastructure/n8n/playoff-picks.workflow.mjs`, `node infrastructure/n8n/strong8k-renewal-request.workflow.mjs`, and `node infrastructure/n8n/communications.workflow.mjs`. Install only the intended workflows, preserving native encrypted credentials and the existing runtime switches. Do not run the disabled initializer or acceptance reset against a live system.
+5. Add only the `^/webhook/playoff-picks$` tunnel route, then test the new endpoint with a disposable profile/pool. Prove revoked/unverified users, late picks, changed locked series, and forged fields are rejected. No purchases or customer mail are needed. Use the existing allowlisted Strong8K endpoint for its read-only UID-role check.
+6. Record evidence in a **private** JSON file and run `node scripts/preflight-security-rollout.mjs --snapshot <private-file>`. It must return `ready: true`. This is a read-only evidence checker, not an automatic live-state collector or migration. If evidence is unavailable, stop without changing production.
+7. Only after that gate: publish the tested Firestore rules and dependent frontend in a short controlled release window. Direct customer pick writes are denied; the portal uses the trusted endpoint. Verify an operator, a verified customer, an archived account, and customer claiming. A rule deployment alone does not install the backend.
+
+The evidence file needs `projectId`, `captured_at`, `accounts_complete`, `operator: {uid, role}`, `users: [{id,email,auth_uid,deleted}]`, `identities: [{uid,email,emailVerified}]`, `links: [{id,account_id,email}]`, `backups: {firestore,n8n_database,n8n_encryption_key}` with each `verified_at`, `restore_tested`, `pick_endpoint_tested`, `picks_inventory_complete`, and `deadlines` (ISO strings). Inventory must be fresh; backup verification must be within 48 hours. This evidence is operator-verified, not proof inferred from a filename.
+
+## Behavior changes
+
+- New customers verify their email before the portal creates or claims a profile. The no-access screen can resend verification. Existing unverified customers need the same verification step.
+- Customers cannot edit IDs, email/ownership, archive state, pool money, points, or payout flags. Pool self-enrollment still creates unpaid records; only team-name fields can be self-edited later.
+- The trusted pick endpoint keeps the existing pick-document shape and preserves stored admin eligibility/scoring fields. Open series remain editable; locked series must be unchanged. Deadlines use server receipt time and explicit timezones.
+- Merges reject two licensed profiles, conflicting Strong8K fields, conflicting membership permissions, and ambiguous prior-history links. Allowed merges are transactional and retain a source-history link. Firebase Auth identities are not merged or relinked.
+- Closing a manually completed or cancelled renewal request releases only its own duplicate lock in the same transaction. This does not process a renewal, issue a refund, or send mail. Audit historical orphan locks manually before releasing them.
+- Renewal intake verifies the stored account and license, not client-provided credentials. Notification scanning persists a bounded page offset so old processed requests cannot permanently hide newer ones or exhaust n8n's replay limit.
+
+## Verification
+
+```powershell
+node --test tests/*.test.mjs
+node tests/security-browser.mjs
+node tests/prospect-browser.mjs
+node tests/prospect-tracking-browser.mjs
+node tests/communications-browser.mjs
+node tests/auth-browser.mjs
+```
+
+Browser checks use synthetic loopback Firebase fixtures and require Playwright plus Edge. The real-rules regression requires a local Firestore emulator at `FIRESTORE_EMULATOR_HOST=127.0.0.1:8087`, `@firebase/rules-unit-testing`, and `firebase`; run `node tests/communications-rules-emulator.mjs`. These tests never fall back to production. `NODE_PATH` may point at an existing test/runtime installation; there are no new production dependencies.

@@ -39,8 +39,9 @@ export async function runCommunicationOperation(operation, args, io) {
         return result.body;
     };
     const get = async path => document(await call('/' + path));
-    const find = async (collectionId, key, value, count = 20) => {
+    const find = async (collectionId, key, value, count = 20, offset = 0) => {
         const structuredQuery = { from: [{ collectionId }], limit: count };
+        if (offset) structuredQuery.offset = offset;
         if (key) structuredQuery.where = { fieldFilter: { field: { fieldPath: key }, op: 'EQUAL', value: field(value) } };
         const result = await call(':runQuery', 'POST', { structuredQuery });
         return (result || []).map(item => document(item.document)).filter(Boolean);
@@ -133,14 +134,15 @@ export async function runCommunicationOperation(operation, args, io) {
     if (operation === 'support') {
         const input = validateSupportInput(args.input);
         const identity = args.identity?.users?.[0];
-        if (!identity?.localId || !normalizeEmail(identity.email) || identity.disabled) fail('Sign in again before sending your message.', 401);
+        if (!identity?.localId || !identity.emailVerified || !normalizeEmail(identity.email) || identity.disabled) fail('Verify your email and sign in again before sending your message.', 401);
         const uid = identity.localId;
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) fail('Invalid account.', 401);
         const link = await get(`account_links/${uid}`);
+        if (link && link.email !== normalizeEmail(identity.email)) fail('Your account link needs administrator review.', 403);
         const accountId = link?.account_id || uid;
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(accountId)) fail('Invalid account link.', 403);
         const user = await get(`users/${accountId}`);
-        if (!user || user.deleted || normalizeEmail(user.email) !== normalizeEmail(identity.email)) fail('Your account could not be verified.', 403);
+        if (!user || user.deleted || (user.auth_uid && user.auth_uid !== uid) || normalizeEmail(user.email) !== normalizeEmail(identity.email)) fail('Your account could not be verified.', 403);
         const profile = await get(`strong8k_profiles/${accountId}`);
         if (input.licenseId && !(profile?.licenses || []).some(license => license.id === input.licenseId)) fail('The selected license does not belong to this account.', 403);
         return inbound({ id: `portal_${uid}_${input.clientRequestId}`, threadId: io.id,
@@ -188,7 +190,8 @@ export async function runCommunicationOperation(operation, args, io) {
     }
 
     if (operation === 'renewals') {
-        const requests = await find('strong8k_renewal_requests', 'status', 'payment_reported', 50);
+        const offset = Math.max(0, Number(runtime.renewal_scan_offset) || 0);
+        const requests = await find('strong8k_renewal_requests', 'status', 'payment_reported', 20, offset);
         for (const request of requests) {
             const id = `renewal_${request.id}`;
             if (await get(`communication_ingest/${id}`)) continue;
@@ -200,6 +203,10 @@ export async function runCommunicationOperation(operation, args, io) {
                 subject: `Payment reported: ${request.product_name || 'renewal'}`,
                 body: `Customer reported payment for ${request.product_name || 'a renewal'} (${Number(request.duration_months || 0)} months). Verify payment separately before renewing. This message does not approve or purchase a license.` });
         }
+        await transact(async read => {
+            await read(['communication_config/runtime']);
+            return { writes: [write('communication_config/runtime', { renewal_scan_offset: requests.length < 20 ? 0 : offset + 20 }, true)], value: { ok: true } };
+        });
         return { ok: true, idle: true };
     }
 

@@ -6,23 +6,26 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isConfiguredAdminEmail() {
+    function isPlatformAdmin() {
       return isSignedIn()
-        && request.auth.token.email != null
-        && request.auth.token.email == 'e.chinerman@gmail.com';
+        && exists(/databases/$(database)/documents/roles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.platform_admin == true;
     }
 
-    function isPlatformAdmin() {
-      return isConfiguredAdminEmail() || (
-        isSignedIn()
-        && exists(/databases/$(database)/documents/roles/$(request.auth.uid))
-        && get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.platform_admin == true
-      );
+    function verifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function activeAccount(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.get('deleted', false) == false;
     }
 
     function linkedAccountId() {
-      return isSignedIn()
+      return verifiedEmail()
         && exists(/databases/$(database)/documents/account_links/$(request.auth.uid))
+        && get(/databases/$(database)/documents/account_links/$(request.auth.uid)).data.email == request.auth.token.email
+        && emailMatchesAccount(get(/databases/$(database)/documents/account_links/$(request.auth.uid)).data.account_id)
         ? get(/databases/$(database)/documents/account_links/$(request.auth.uid)).data.account_id
         : request.auth.uid;
     }
@@ -32,13 +35,14 @@ service cloud.firestore {
     }
 
     function emailMatchesAccount(userId) {
-      return isSignedIn()
+      return verifiedEmail()
         && exists(/databases/$(database)/documents/users/$(userId))
-        && get(/databases/$(database)/documents/users/$(userId)).data.email == request.auth.token.email;
+        && get(/databases/$(database)/documents/users/$(userId)).data.email == request.auth.token.email
+        && get(/databases/$(database)/documents/users/$(userId)).data.get('auth_uid', request.auth.uid) == request.auth.uid;
     }
 
     function canAccessOwnAccount(userId) {
-      return isOwner(userId) || emailMatchesAccount(userId);
+      return activeAccount(userId) && (isOwner(userId) || emailMatchesAccount(userId));
     }
 
     function hasAppMembership(userId, appId) {
@@ -47,7 +51,8 @@ service cloud.firestore {
     }
 
     function currentUserHasApp(appId) {
-      return isSignedIn() && hasAppMembership(appId == 'strong8k' ? linkedAccountId() : request.auth.uid, appId);
+      return isSignedIn() && activeAccount(linkedAccountId())
+        && hasAppMembership(appId == 'strong8k' ? linkedAccountId() : request.auth.uid, appId);
     }
 
     function canAccessStrong8kProfile(userId) {
@@ -78,7 +83,7 @@ service cloud.firestore {
     }
 
     function isPoolMember(poolId) {
-      return isSignedIn()
+      return isSignedIn() && activeAccount(linkedAccountId())
         && exists(/databases/$(database)/documents/playoff_pools/$(poolId)/members/$(request.auth.uid));
     }
 
@@ -112,29 +117,41 @@ service cloud.firestore {
 
     match /account_links/{authUid} {
       allow read: if isPlatformAdmin() || (isSignedIn() && request.auth.uid == authUid);
-      allow create: if isSignedIn()
+      allow create: if verifiedEmail()
         && request.auth.uid == authUid
         && request.resource.data.keys().hasOnly(['account_id', 'email', 'created_at'])
         && request.resource.data.email == request.auth.token.email
         && exists(/databases/$(database)/documents/users/$(request.resource.data.account_id))
-        && get(/databases/$(database)/documents/users/$(request.resource.data.account_id)).data.email == request.auth.token.email;
+        && activeAccount(request.resource.data.account_id)
+        && emailMatchesAccount(request.resource.data.account_id);
       allow update, delete: if isPlatformAdmin();
     }
 
     match /roles/{userId} {
-      allow read: if isPlatformAdmin() || isOwner(userId);
+      allow read: if isPlatformAdmin() || (isSignedIn() && request.auth.uid == userId);
       allow write: if isPlatformAdmin();
     }
 
     match /users/{userId} {
-      allow create: if isPlatformAdmin() || isOwner(userId);
-      allow read: if isPlatformAdmin() || canAccessOwnAccount(userId);
-      allow update, delete: if isPlatformAdmin() || canAccessOwnAccount(userId);
+      allow create: if isPlatformAdmin() || (isSignedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['email', 'full_name', 'created_at', 'default_app_id', 'auth_uid', 'deleted'])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.auth_uid == request.auth.uid
+        && request.resource.data.deleted == false
+        && request.resource.data.full_name is string);
+      allow get: if isPlatformAdmin() || canAccessOwnAccount(userId)
+        || (isSignedIn() && request.auth.uid == userId && !exists(/databases/$(database)/documents/users/$(userId)));
+      allow list: if isPlatformAdmin() || (verifiedEmail() && resource.data.email == request.auth.token.email
+        && resource.data.deleted == false);
+      allow update: if isPlatformAdmin() || (canAccessOwnAccount(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['full_name', 'default_app_id', 'updated_at'])
+        && request.resource.data.full_name is string);
+      allow delete: if isPlatformAdmin();
     }
 
     match /users/{userId}/memberships/{appId} {
       allow read: if isPlatformAdmin() || canAccessOwnAccount(userId);
-      allow create: if isPlatformAdmin() || (isOwner(userId) && validSelfMembership(appId));
+      allow create: if isPlatformAdmin() || (canAccessOwnAccount(userId) && validSelfMembership(appId));
       allow update, delete: if isPlatformAdmin();
     }
 
@@ -199,13 +216,23 @@ service cloud.firestore {
 
       match /members/{userId} {
         allow read: if isPlatformAdmin() || isPoolMember(poolId) || (isOwner(userId) && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId));
-        allow create, update: if isPlatformAdmin() || (isOwner(userId) && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId));
+        allow create: if isPlatformAdmin() || (request.auth.uid == userId && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId)
+          && request.resource.data.keys().hasOnly(['uid', 'email', 'display_name', 'amount_due'])
+          && request.resource.data.uid == request.auth.uid && request.resource.data.email == request.auth.token.email
+          && request.resource.data.display_name is string
+          && request.resource.data.amount_due == get(/databases/$(database)/documents/playoff_pools/$(poolId)).data.entry_fee_default);
+        allow update: if isPlatformAdmin() || (request.auth.uid == userId && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['team_name', 'team_name_history', 'updated_at'])
+          && request.resource.data.team_name is string && request.resource.data.team_name.size() <= 40);
         allow delete: if isPlatformAdmin();
       }
 
       match /payments/{userId} {
         allow read: if isPlatformAdmin() || (isPoolMember(poolId) && isOwner(userId)) || (isOwner(userId) && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId));
-        allow create, update: if isPlatformAdmin() || (isOwner(userId) && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId));
+        allow create: if isPlatformAdmin() || (request.auth.uid == userId && currentUserHasApp('playoff-pool') && isOpenPlayoffPool(poolId)
+          && request.resource.data.keys().hasOnly(['member_uid', 'amount_due']) && request.resource.data.member_uid == request.auth.uid
+          && request.resource.data.amount_due == get(/databases/$(database)/documents/playoff_pools/$(poolId)).data.entry_fee_default);
+        allow update: if isPlatformAdmin();
         allow delete: if isPlatformAdmin();
       }
 
@@ -220,7 +247,7 @@ service cloud.firestore {
 
         match /picks/{userId} {
           allow read: if isPlatformAdmin() || (isPoolMember(poolId) && (isOwner(userId) || isRoundRevealed(poolId, roundId)));
-          allow write: if isPlatformAdmin() || (isPoolMember(poolId) && isOwner(userId));
+          allow write: if isPlatformAdmin();
         }
       }
     }

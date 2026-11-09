@@ -1,4 +1,4 @@
-import { CONFIG } from './config.js?v=20261103-inbox-live';
+import { CONFIG } from './config.js?v=20261108-security';
 import { createCommunicationsWorkspace } from './communications-ui.js?v=20261104-conversations';
 import {
     APP_DEFINITIONS,
@@ -11,7 +11,7 @@ import {
     normalizeStrong8kProfile,
     parseDelimitedList,
     slugify
-} from './app-model.js?v=20261027-user-workspace';
+} from './app-model.js?v=20261108-security';
 import {
     buildOfficialRoundOneSeries,
     buildCompactPickLabel,
@@ -36,7 +36,7 @@ import {
     sortStandings,
     suggestPayouts
 } from './playoff-logic.js?v=20261027-user-workspace';
-import { createUserEditor } from './user-editor.js?v=20261104-conversations';
+import { createUserEditor } from './user-editor.js?v=20261108-security';
 import { deriveProspectState, hasCompleteLicense } from './prospect-model.mjs?v=20261104-prospects';
 import {
     formatStrong8kDuration,
@@ -53,6 +53,7 @@ import {
     getDoc,
     getDocs,
     getFirestore,
+    runTransaction,
     orderBy,
     query,
     setDoc,
@@ -249,16 +250,6 @@ function hideAdminAccessState() {
     setAdminPanelsHidden(false);
 }
 
-function isConfiguredAdminEmail(email) {
-    if (!email) {
-        return false;
-    }
-
-    const normalizedEmail = String(email).trim().toLowerCase();
-    return Array.isArray(CONFIG.ADMIN_EMAILS)
-        && CONFIG.ADMIN_EMAILS.some(candidate => String(candidate).trim().toLowerCase() === normalizedEmail);
-}
-
 async function handleAdminAuth(user) {
     communications?.stop();
     state.currentUser = null;
@@ -276,13 +267,13 @@ async function handleAdminAuth(user) {
         const roleSnap = await getDoc(doc(db, 'roles', user.uid));
         hasPlatformRole = roleSnap.exists() && roleSnap.data().platform_admin === true;
     } catch (error) {
-        console.warn('Unable to load admin role document, falling back to configured admin emails.', error);
+        console.warn('Unable to verify the admin role.', error);
     }
 
-    if (!hasPlatformRole && !isConfiguredAdminEmail(user.email)) {
+    if (!hasPlatformRole) {
         showAdminAccessState(
             'Admin Access Not Granted',
-            'This account is signed in successfully, but it is not recognized as a platform admin by the current site configuration.',
+            'This account is signed in, but its Firebase UID has no platform_admin role. Contact the operator; email alone does not grant access.',
             `Signed in as: ${user.email || 'unknown'}`
         );
         return;
@@ -312,7 +303,7 @@ async function loadAdminData() {
     userSnap.forEach(item => {
         const data = item.data();
         if (!data.deleted) {
-            users.push({ id: item.id, ...defaultSharedUser(data.email || ''), ...data });
+            users.push({ ...defaultSharedUser(data.email || ''), ...data, id: item.id });
         }
     });
     state.users = users.sort((left, right) => (left.full_name || left.email).localeCompare(right.full_name || right.email));
@@ -535,6 +526,7 @@ function renderOperationsInbox() {
             <div class="ops-row-actions">${item.userId ? `<button type="button" class="ops-action" data-start-prospect="${escapeAttribute(item.userId)}">Start conversation</button>` : ''}<button type="button" class="ops-action" data-ops-expand="${index}" aria-expanded="false">Review</button></div>
             <div class="ops-detail">
                 <p>${escapeHtml(item.detail)}</p>
+                ${item.requestId ? `<button type="button" data-close-renewal="${escapeAttribute(item.requestId)}" data-status="completed">Close manually completed request</button><button type="button" data-close-renewal="${escapeAttribute(item.requestId)}" data-status="cancelled">Cancel request</button>` : ''}
                 ${item.threadId
                     ? `<button type="button" data-ops-thread="${escapeAttribute(item.threadId)}">Open conversation</button>`
                     : `<button type="button" data-ops-user="${escapeAttribute(item.userId)}">Open full profile</button>`}
@@ -564,6 +556,26 @@ function renderOperationsInbox() {
         button.addEventListener('click', () => { window.location.hash = `#inbox/${button.dataset.opsThread}`; });
     });
     bindProspectConversationActions(container);
+    container.querySelectorAll('[data-close-renewal]').forEach(button => button.addEventListener('click', async () => {
+        const status = button.dataset.status;
+        if (!window.confirm(status === 'completed' ? 'Confirm you have manually verified payment and processed this renewal with the provider. This only closes the request and releases its duplicate lock; it buys nothing and sends no email.' : 'Cancel this request and release its duplicate lock? No refund or email will be issued.')) return;
+        button.disabled = true;
+        try {
+            await runTransaction(db, async transaction => {
+                const ref = doc(db, 'strong8k_renewal_requests', button.dataset.closeRenewal);
+                const record = await transaction.get(ref);
+                if (!record.exists() || !['payment_reported', 'manual_review', 'failed'].includes(record.data().status)) throw new Error('This request has changed. Refresh the inbox.');
+                const request = record.data();
+                const lockRef = doc(db, 'strong8k_renewal_request_locks', `${request.account_id}--${request.license_id}`);
+                const lock = await transaction.get(lockRef);
+                transaction.update(ref, { status, closed_at: new Date().toISOString(), closed_by: auth.currentUser.uid });
+                if (lock.exists() && lock.data().request_id === record.id) transaction.delete(lockRef);
+            });
+            await loadAdminData();
+            showToast('Request closed. No purchase or email was made.');
+        } catch (error) { showToast(error.message, 'error'); }
+        finally { button.disabled = false; }
+    }));
 }
 
 function getProspectState(user) {
@@ -722,6 +734,7 @@ function buildOperationsInboxItems() {
                 kind: failed ? 'Automation' : 'Payment',
                 icon: failed ? 'fa-triangle-exclamation' : 'fa-money-check-dollar',
                 accent: failed ? '#e11d48' : '#d97706',
+                requestId: request.id,
                 title: failed ? `${displayName}'s renewal needs review` : `${displayName} reported payment`,
                 summary: `${request.product_name || 'Renewal package'} · ${licenseName} · ${CONFIG.CURRENCY_SYMBOL}${Number(request.price || 0).toFixed(2)}`,
                 detail: failed
@@ -764,7 +777,7 @@ function renderUsers(filter = byId('user-search')?.value || '') {
             <td class="px-4 py-4 text-slate-500">${escapeHtml(user.default_app_id || 'Auto')}</td>
             <td class="px-4 py-4 text-right">
                 <button type="button" class="user-profile-button" data-start-prospect="${escapeAttribute(user.id)}">Start conversation</button>
-                <button type="button" class="rounded-full border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 transition hover:border-slate-900 hover:text-slate-950" data-edit-user="${user.id}">
+                <button type="button" class="rounded-full border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 transition hover:border-slate-900 hover:text-slate-950" data-edit-user="${escapeAttribute(user.id)}">
                     Edit
                 </button>
             </td>
@@ -1159,43 +1172,39 @@ function renderMergePreview() {
 
 async function executeMerge() {
     const { sourceId, targetId, conflicts } = mergeState;
-    if (!sourceId || !targetId) return;
-
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const updates = {};
+    const sourceUser = state.users.find(user => user.id === sourceId) || {};
     for (const field of conflicts) {
         const chosen = document.querySelector(`input[name="conflict-${field.key}"]:checked`);
-        mergeState.conflictChoices[field.key] = chosen?.value || 'target';
+        if (chosen?.value === 'source') updates[field.key] = sourceUser[field.key];
     }
-
     try {
-        const sourceProfileSnap = await getDoc(doc(db, 'strong8k_profiles', sourceId));
-        if (sourceProfileSnap.exists()) {
-            await setDoc(doc(db, 'strong8k_profiles', targetId), sourceProfileSnap.data(), { merge: true });
-        }
-
-        const sourceMembershipSnap = await getDoc(doc(db, 'users', sourceId, 'memberships', APP_IDS.STRONG8K));
-        if (sourceMembershipSnap.exists()) {
-            await setDoc(doc(db, 'users', targetId, 'memberships', APP_IDS.STRONG8K), sourceMembershipSnap.data(), { merge: true });
-        }
-
-        if (Object.keys(mergeState.conflictChoices).length) {
-            const sourceUser = state.users.find(user => user.id === sourceId) || {};
-            const targetUpdates = {};
-            for (const [key, choice] of Object.entries(mergeState.conflictChoices)) {
-                if (choice === 'source') targetUpdates[key] = sourceUser[key];
+        await runTransaction(db, async transaction => {
+            const sourceRef = doc(db, 'users', sourceId), targetRef = doc(db, 'users', targetId);
+            const source = await transaction.get(sourceRef), target = await transaction.get(targetRef);
+            const sourceProfile = await transaction.get(doc(db, 'strong8k_profiles', sourceId));
+            const targetProfile = await transaction.get(doc(db, 'strong8k_profiles', targetId));
+            const membership = await transaction.get(doc(db, 'users', sourceId, 'memberships', APP_IDS.STRONG8K));
+            const targetMembership = await transaction.get(doc(db, 'users', targetId, 'memberships', APP_IDS.STRONG8K));
+            if (!source.exists() || !target.exists() || source.data().deleted || target.data().deleted) throw new Error('Refresh both profiles before merging.');
+            if (sourceProfile.data()?.licenses?.length && targetProfile.data()?.licenses?.length) throw new Error('Both profiles have licenses. Move them explicitly before merging; nothing was changed.');
+            if (sourceProfile.exists() && targetProfile.exists() && Object.entries(targetProfile.data()).some(([key, value]) =>
+                !['licenses', 'updated_at'].includes(key) && value != null && value !== '' && JSON.stringify(value) !== '[]' &&
+                sourceProfile.data()[key] !== undefined && JSON.stringify(value) !== JSON.stringify(sourceProfile.data()[key]))) {
+                throw new Error('Strong8K profile fields conflict. Resolve them explicitly before merging; nothing was changed.');
             }
-            if (Object.keys(targetUpdates).length) {
-                await updateDoc(doc(db, 'users', targetId), targetUpdates);
-            }
-        }
-
-        await updateDoc(doc(db, 'users', sourceId), { deleted: true });
-
+            if (membership.exists() && targetMembership.exists() && ['role', 'status'].some(key => membership.data()[key] !== targetMembership.data()[key])) throw new Error('Membership permissions conflict. Resolve access explicitly before merging.');
+            if (source.data().legacy_account_id || (target.data().legacy_account_id && target.data().legacy_account_id !== sourceId)) throw new Error('This merge has existing linked history. Review it manually; nothing was changed.');
+            if (sourceProfile.exists() && !targetProfile.data()?.licenses?.length) transaction.set(doc(db, 'strong8k_profiles', targetId), sourceProfile.data(), { merge: true });
+            if (membership.exists()) transaction.set(doc(db, 'users', targetId, 'memberships', APP_IDS.STRONG8K), membership.data(), { merge: true });
+            transaction.update(targetRef, { ...updates, legacy_account_id: sourceId });
+            transaction.update(sourceRef, { deleted: true, archived_at: new Date().toISOString() });
+        });
         closeMergeModal();
-        showToast('Profiles merged — source archived');
+        showToast('Profiles merged. Source history retained; Firebase sign-ins were not relinked.');
         await loadAdminData();
-    } catch (error) {
-        showToast('Merge failed: ' + error.message, 'error');
-    }
+    } catch (error) { showToast('Merge failed: ' + error.message, 'error'); }
 }
 
 function bindStrong8kForms() {
@@ -1737,7 +1746,7 @@ function loadSeriesIntoForm(seriesId) {
         ? series.result_decided_at.slice(0, 16)
         : '';
     byId('series-lock-at-input').value = series.lock_at
-        ? series.lock_at.slice(0, 16)
+        ? toDateTimeLocal(series.lock_at)
         : '';
     byId('series-notes-input').value = series.notes || '';
 }
@@ -1782,7 +1791,7 @@ async function saveSeries(event) {
         live_home_wins: Number(byId('series-live-home-wins-input').value || 0),
         live_away_wins: Number(byId('series-live-away-wins-input').value || 0),
         result_decided_at: byId('series-result-decided-at-input').value || '',
-        lock_at: byId('series-lock-at-input').value || '',
+        lock_at: byId('series-lock-at-input').value ? new Date(byId('series-lock-at-input').value).toISOString() : '',
         notes: byId('series-notes-input').value
     });
     await setDoc(doc(db, 'playoff_pools', state.selectedPoolId, 'rounds', state.selectedRoundId, 'series', seriesId), nextSeries, { merge: true });

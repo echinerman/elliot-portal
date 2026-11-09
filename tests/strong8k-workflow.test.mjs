@@ -8,6 +8,12 @@ const workflow = JSON.parse(execFileSync(
     { encoding: 'utf8' }
 ))[0];
 const normalizer = workflow.nodes.find(node => node.name === 'Normalize provider response').parameters.jsCode;
+test('device info uses UID role authorization, never an email-only shortcut', () => {
+    const code = workflow.nodes.find(node => node.name === 'Authorize admin').parameters.jsCode;
+    const run = (role, identity) => new Function('$json', '$', code)(role, () => ({ item: { json: identity } }))[0].json;
+    assert.equal(run({}, { email: 'e.chinerman@gmail.com' }).ok, false);
+    assert.equal(run({ fields: { platform_admin: { booleanValue: true } } }, { uid: 'operator' }).ok, true);
+});
 
 function runNormalizer(provider, prepared = {}) {
     return new Function('$json', '$', normalizer)(provider, () => ({

@@ -8,7 +8,7 @@ import { buildAcceptanceWorkflows } from '../infrastructure/n8n/communications-a
 const now = Date.parse('2026-11-02T15:00:00Z');
 const threadId = 'comm_fixture_thread_0001';
 const valid = { clientRequestId: '12345678-1234-1234-1234-123456789012', subject: 'Help with my TV', body: 'The guide is not loading.', category: 'support', licenseId: 'license-1' };
-const identity = { users: [{ localId: 'auth-1', email: 'friend@example.com' }] };
+const identity = { users: [{ localId: 'auth-1', email: 'friend@example.com', emailVerified: true }] };
 const fv = value => value === null ? { nullValue: null } : typeof value === 'boolean' ? { booleanValue: value } : typeof value === 'number' ? { integerValue: String(value) } : Array.isArray(value) ? { arrayValue: { values: value.map(fv) } } : typeof value === 'object' ? { mapValue: { fields: encode(value) } } : { stringValue: value };
 const encode = object => Object.fromEntries(Object.entries(object).map(([key, value]) => [key, fv(value)]));
 const dv = v => v.stringValue ?? v.booleanValue ?? (v.integerValue !== undefined ? Number(v.integerValue) : v.arrayValue ? (v.arrayValue.values || []).map(dv) : v.mapValue ? decode(v.mapValue.fields) : null);
@@ -17,7 +17,7 @@ const decode = fields => Object.fromEntries(Object.entries(fields).map(([key, va
 function memoryStore(extra = {}) {
     const data = new Map(Object.entries({
         'communication_config/runtime': { enabled: true, sending_enabled: true, notifications_enabled: true },
-        'account_links/auth-1': { account_id: 'account-1' }, 'users/account-1': { full_name: 'Example Friend', email: 'friend@example.com' },
+        'account_links/auth-1': { account_id: 'account-1', email: 'friend@example.com' }, 'users/account-1': { full_name: 'Example Friend', email: 'friend@example.com' },
         'strong8k_profiles/account-1': { licenses: [{ id: 'license-1', username_8k: 'frienduser', password_8k: 'hiddenpass' }] }, ...extra
     }));
     const root = 'projects/elliotvip/databases/(default)/documents/';
@@ -31,7 +31,7 @@ function memoryStore(extra = {}) {
         if (path === ':batchGet') return { status: 200, body: req.body.documents.map(name => { const path = name.slice(root.length); return data.has(path) ? { found: raw(path, data.get(path)) } : { missing: name }; }) };
         if (path === ':runQuery') {
             const q = req.body.structuredQuery, filter = q.where?.fieldFilter;
-            return { status: 200, body: [...data].filter(([path, value]) => path.split('/').length === 2 && path.startsWith(q.from[0].collectionId + '/') && (!filter || value[filter.field.fieldPath] === dv(filter.value))).slice(0, q.limit).map(([path, value]) => ({ document: raw(path, value) })) };
+            return { status: 200, body: [...data].filter(([path, value]) => path.split('/').length === 2 && path.startsWith(q.from[0].collectionId + '/') && (!filter || value[filter.field.fieldPath] === dv(filter.value))).slice(q.offset || 0, (q.offset || 0) + q.limit).map(([path, value]) => ({ document: raw(path, value) })) };
         }
         if (path === ':commit') {
             if (conflicts > 0) { conflicts--; return { status: 409, body: { error: { status: 'ABORTED' } } }; }
@@ -58,6 +58,28 @@ test('validates bounded support inputs and rejects header injection', () => {
     for (const patch of [{ subject: 'hello\nBcc:x' }, { body: 'a'.repeat(12001) }, { clientRequestId: '../bad' }, { licenseId: '../other' }, { category: 'admin' }]) assert.throws(() => validateSupportInput({ ...valid, ...patch }));
     assert.equal(normalizeEmail('Friend <Friend@Example.com>'), 'friend@example.com');
     assert.equal(normalizeEmail('friend@example.com\nBcc: evil@example.com'), '');
+});
+
+test('renewal scanning reaches beyond processed pages without exceeding the n8n replay budget', async () => {
+    const store = memoryStore();
+    for (let index = 0; index < 51; index++) {
+        const id = `request-${String(index).padStart(3, '0')}`;
+        store.data.set('strong8k_renewal_requests/' + id, { account_id: 'account-1', license_id: 'license-1', status: 'payment_reported' });
+        if (index < 50) store.data.set('communication_ingest/renewal_' + id, { thread_id: 'old' });
+    }
+    for (let pass = 0; pass < 3; pass++) {
+        store.calls.length = 0;
+        await store.run('renewals');
+        assert.ok(store.calls.length < 100, 'must fit the live replay safety budget');
+    }
+    assert.ok(store.data.has('communication_ingest/renewal_request-050'));
+});
+
+test('unverified identities and poisoned account links cannot submit support', async () => {
+    const store = memoryStore();
+    await assert.rejects(store.run('support', { input: valid, identity: { users: [{ ...identity.users[0], emailVerified: false }] } }), /Verify your email/);
+    store.data.get('account_links/auth-1').email = 'someone-else@example.com';
+    await assert.rejects(store.run('support', { input: valid, identity }), /link needs administrator review/);
 });
 
 test('mailbox readiness checks only identity and label names, never mail content', () => {
@@ -161,8 +183,8 @@ test('support submission atomically stores thread, message, lock and notificatio
 test('customer identity, license ownership and disabled runtime are enforced server-side', async () => {
     const store = memoryStore();
     await assert.rejects(store.run('support', { input: { ...valid, licenseId: 'other-license' }, identity }), /does not belong/);
-    await assert.rejects(store.run('support', { input: valid, identity: { users: [{ localId: 'auth-1', email: 'intruder@example.com' }] } }), /could not be verified/);
-    await assert.rejects(store.run('support', { input: valid, identity: {} }), /Sign in again/);
+    await assert.rejects(store.run('support', { input: valid, identity: { users: [{ localId: 'auth-1', email: 'intruder@example.com', emailVerified: true }] } }), /link needs administrator review/);
+    await assert.rejects(store.run('support', { input: valid, identity: {} }), /sign in again/);
     store.data.set('communication_config/runtime', { enabled: false });
     assert.equal((await store.run('support', { input: valid, identity })).httpStatus, 503);
     assert.equal([...store.data.keys()].filter(key => key.startsWith('communication_threads/')).length, 0);
