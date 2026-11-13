@@ -96,6 +96,8 @@ The installed n8n CLI warns that Postgres 16 is compatibility-only and recommend
 
 ### Audit-fix release coordination
 
+Native replay pauses carry a pending `error.request`; transaction handlers must rethrow that pause unchanged. On actual errors, rollback must itself finish through the native HTTP adapter before returning the original error. Swallowing a pending rollback leaves Firestore locks open. Both support intake and pick-save regressions cover this distinction; regenerating the workers is required to embed the corrected transaction handling.
+
 See the root README's rollout gate before replacing any active worker. The support operation now requires verified Firebase email and validates linked-account email/UID and archive state. Deploy it with the portal's verification flow; do not infer role ownership from email alone.
 
 The renewal notification worker scans at most 20 requests per pass and saves `renewal_scan_offset` in the existing runtime document. Completed pages advance; the end wraps to zero. Processed messages still use their existing ingest locks, so retries cannot duplicate notifications. No backfill or new index is needed. A new request may wait for a bounded scan cycle rather than appearing immediately.

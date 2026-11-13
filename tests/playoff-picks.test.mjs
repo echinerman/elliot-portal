@@ -33,8 +33,9 @@ function fixture(patch = {}) {
     const encode = value => typeof value === 'string' ? { stringValue: value } : typeof value === 'boolean' ? { booleanValue: value } :
         typeof value === 'number' ? { doubleValue: value } : Array.isArray(value) ? { arrayValue: { values: value.map(encode) } } : { mapValue: { fields: Object.fromEntries(Object.entries(value).map(([k, v]) => [k, encode(v)])) } };
     const raw = (path, value) => ({ name: root + path, fields: encode(value).mapValue.fields });
-    const commits = [];
+    const commits = [], calls = [];
     const request = async req => {
+        calls.push(req);
         if (req.url.endsWith(':beginTransaction')) return { status: 200, body: { transaction: 'tx' } };
         if (req.url.endsWith(':rollback')) return { status: 200, body: {} };
         if (req.url.endsWith(':batchGet')) return { status: 200, body: req.body.documents.map(name => docs[name.slice(root.length)] ? { found: raw(name.slice(root.length), docs[name.slice(root.length)]) } : { missing: name }) };
@@ -42,8 +43,23 @@ function fixture(patch = {}) {
         if (req.url.endsWith(':commit')) { commits.push(req.body); return { status: 200, body: { commitTime: 'saved', writeResults: [{}] } }; }
         throw new Error('Unexpected request');
     };
-    return { commits, run: (identity = { users: [{ localId: 'u', email: 'u@example.com', emailVerified: true }] }) => runPlayoffPickOperation({ identity, input: { poolId: 'p', roundId: 'r', entries } }, { request, now }) };
+    return { commits, calls, request, run: (identity = { users: [{ localId: 'u', email: 'u@example.com', emailVerified: true }] }) => runPlayoffPickOperation({ identity, input: { poolId: 'p', roundId: 'r', entries } }, { request, now }) };
 }
+
+test('native replay rolls back a rejected pick before returning instead of leaving document locks', async () => {
+    const store = fixture({ 'playoff_pools/p/rounds/r': { status: 'locked' } });
+    const source = buildPlayoffPicksWorkflow().nodes.find(node => node.name === 'Picks step').parameters.jsCode;
+    const step = new (Object.getPrototypeOf(async function () {}).constructor)('$json', source);
+    let input = { args: { identity: { users: [{ localId: 'u', email: 'u@example.com', emailVerified: true }] }, input: { poolId: 'p', roundId: 'r', entries } }, now, history: [] }, result;
+    for (let count = 0; count < 30; count++) {
+        const output = (await step(input))[0].json;
+        if (output.done) { result = output.result; break; }
+        input = { ...output, history: [...output.history, await store.request(output.request)] };
+    }
+    assert.equal(result.httpStatus, 422);
+    assert.equal(store.calls.filter(call => call.url.endsWith(':rollback')).length, 1);
+    assert.equal(store.commits.length, 0);
+});
 test('trusted pick save rejects unverified, archived, revoked and locked accounts before committing', async () => {
     const good = fixture(); assert.equal((await good.run()).ok, true); assert.equal(good.commits.length, 1);
     const unverified = fixture(); await assert.rejects(unverified.run({ users: [{ localId: 'u', email: 'u@example.com', emailVerified: false }] }), /Verify/); assert.equal(unverified.commits.length, 0);

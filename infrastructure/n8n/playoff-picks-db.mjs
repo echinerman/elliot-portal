@@ -53,7 +53,10 @@ export async function runPlayoffPickOperation(args, io) {
             if (!result.commitTime || result.writeResults?.length !== 1) fail('Save outcome is unknown. Refresh your picks before retrying.', 503);
             return { ok: true };
         } catch (error) {
-            await call(':rollback', { transaction }).catch(() => {});
+            // A pending native HTTP request is a replay pause, not a transaction failure.
+            if (error.request) throw error;
+            try { await call(':rollback', { transaction }); }
+            catch (rollbackError) { if (rollbackError.request) throw rollbackError; }
             if (error.status === 409 && attempt < 2) continue;
             throw error;
         }

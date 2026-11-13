@@ -57,16 +57,20 @@ export async function runCommunicationOperation(operation, args, io) {
                 const records = await call(':batchGet', 'POST', { documents: paths.map(path => `${root}/${path}`), transaction });
                 return paths.map(path => document(records.find(item => item.found?.name === `${root}/${path}`)?.found));
             };
-            const outcome = await work(read);
-            if (!outcome.writes?.length) {
-                await call(':rollback', 'POST', { transaction });
-                return outcome.value;
-            }
             try {
+                const outcome = await work(read);
+                if (!outcome.writes?.length) {
+                    await call(':rollback', 'POST', { transaction });
+                    return outcome.value;
+                }
                 const acknowledgement = await call(':commit', 'POST', { transaction, writes: outcome.writes });
                 if (!acknowledgement?.commitTime || !Array.isArray(acknowledgement.writeResults) || acknowledgement.writeResults.length !== outcome.writes.length) fail('The storage write was not confirmed. Retry after checking the conversation.', 503);
                 return outcome.value;
             } catch (error) {
+                // Preserve the adapter's pending request through both work and rollback.
+                if (error.request) throw error;
+                try { await call(':rollback', 'POST', { transaction }); }
+                catch (rollbackError) { if (rollbackError.request) throw rollbackError; }
                 if (error.code !== 'ABORTED' && error.status !== 409) throw error;
             }
         }

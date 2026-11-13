@@ -40,6 +40,12 @@ The evidence file needs `projectId`, `captured_at`, `accounts_complete`, `operat
 
 ### Deployment Preparation: November 13, 2026
 
+Elliot selected the **combined onboarding and full security release**, superseding the standalone candidate. Do not publish `release/onboarding-only`. The combined branch remains gated on explicit archive/date decisions, fresh Auth ownership inventory, and public endpoint checks.
+
+The native pick-storage acceptance exposed a replay bug: rejected operations could swallow a pending rollback request, leaving Firestore locks until transaction expiry. The pick and communications engines now distinguish replay pauses from errors and complete rollback before returning business-rule failures. Regression tests reproduce both missing-rollbacks. After the fix, a native n8n test against disposable live Firestore records passed a valid pick save, locked-round rejection (422), revoked-membership rejection (403), and acknowledged fixture cleanup. The earlier stalled fixture was separately owner-verified and cleaned. These checks exercise native engine/storage integration, not a signed-in public webhook round trip.
+
+All 83 unit tests and the actual Firestore security-rules emulator pass. The current pick workflow and combined support candidate (`goelliotSupportSec20261113`) are imported inactive; the existing production support worker is unchanged. The reviewed 33 missing archive flags and five completed-series timezone-less dates have not been migrated, and the Firebase credential scope has not been expanded while decisions are pending.
+
 - A standalone candidate is prepared in `artifacts/onboarding-release` on `release/onboarding-only`, based on deployed commit `04eab70`, without the unfinished audit changes. Publication scope is awaiting Elliot's choice; nothing has been pushed or activated.
 - A fresh n8n/config/key backup at `/opt/n8n/backups/onboarding-release-20261113T145049Z` passed isolated Postgres restore (21 workflows, 5 encrypted credentials). An off-VM recovery copy is in the operator-only local backup directory outside this repository.
 - The read-only native snapshot helper captured 327 Firestore documents at `2026-11-13T14:57:41.770Z`. The off-VM file's SHA-256 matched the VM copy. All 327 document-field payloads then restored and compared successfully in a fresh loopback emulator, which was shut down afterward. This logical snapshot excludes Auth, indexes, rules, and create/update metadata; it is not a managed Firestore export. No billing upgrade was made.

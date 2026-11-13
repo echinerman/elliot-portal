@@ -137,6 +137,21 @@ test('generated native replay executes a new-license setup with no provider call
     assert.ok(done); assert.ok(store.calls.every(call => call.url.startsWith('https://firestore.googleapis.com/')));
 });
 
+test('native support replay rolls back rate-limited intake before returning', async () => {
+    const store = memoryStore({ [`communication_rate_limits/auth-1_${Math.floor(now / 60000)}`]: { count: 5 } });
+    const source = buildCommunicationWorkflows()[0].nodes.find(node => node.name === 'Support step').parameters.jsCode;
+    const step = new (Object.getPrototypeOf(async function () {}).constructor)('$json', source);
+    let input = { op: 'support', args: { input: valid, identity }, now, id: threadId, history: [] }, result;
+    for (let count = 0; count < 30; count++) {
+        const output = (await step(input))[0].json;
+        if (output.done) { result = output.result; break; }
+        input = { ...output, history: [...output.history, await store.request(output.request)] };
+    }
+    assert.equal(result.httpStatus, 429);
+    assert.equal(store.calls.filter(call => call.url.endsWith(':rollback')).length, 1);
+    assert.equal(store.calls.filter(call => call.url.endsWith(':commit')).length, 0);
+});
+
 test('validates bounded support inputs and rejects header injection', () => {
     assert.deepEqual(validateSupportInput(valid), valid);
     for (const patch of [{ subject: 'hello\nBcc:x' }, { body: 'a'.repeat(12001) }, { clientRequestId: '../bad' }, { licenseId: '../other' }, { category: 'admin' }]) assert.throws(() => validateSupportInput({ ...valid, ...patch }));
