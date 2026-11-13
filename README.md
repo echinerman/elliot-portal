@@ -38,6 +38,14 @@ The evidence file needs `projectId`, `captured_at`, `accounts_complete`, `operat
 
 ## New-License Setup
 
+### Deployment Preparation: November 13, 2026
+
+- A standalone candidate is prepared in `artifacts/onboarding-release` on `release/onboarding-only`, based on deployed commit `04eab70`, without the unfinished audit changes. Publication scope is awaiting Elliot's choice; nothing has been pushed or activated.
+- A fresh n8n/config/key backup at `/opt/n8n/backups/onboarding-release-20261113T145049Z` passed isolated Postgres restore (21 workflows, 5 encrypted credentials). An off-VM recovery copy is in the operator-only local backup directory outside this repository.
+- The read-only native snapshot helper captured 327 Firestore documents at `2026-11-13T14:57:41.770Z`. The off-VM file's SHA-256 matched the VM copy. All 327 document-field payloads then restored and compared successfully in a fresh loopback emulator, which was shut down afterward. This logical snapshot excludes Auth, indexes, rules, and create/update metadata; it is not a managed Firestore export. No billing upgrade was made.
+- n8n's CLI could not serialize the large snapshot execution history; the completed native file output, not CLI stdout, supplied the validated snapshot. No execution payloads were enabled. The inactive helper and private recovery files remain on the VM.
+- The standalone support candidate is imported as `goelliotSetupCandidate20261113`, inactive. A separate native n8n synthetic acceptance run passed setup intake, linked credits and duplicate protection with zero external writes. The existing production support worker remains active and unchanged. No customer mail or subscription changes were used as tests.
+
 No-license profiles now offer Get set up instead of the renewal license picker. Existing customers retain renewal and can explicitly Request another license. Neither path classifies a profile as a prospect or changes licenses automatically. Help me choose requires neither a package nor a preferred username.
 
 The inline form submits a `setupRequest` through the existing authenticated support endpoint. The backend verifies the account and canonical Strong8K membership, checks any chosen canonical package, and derives price, duration and credits from the stored product. The existing conversation stores `request_type: new_license` and `setup_request`; its body and admin context explain manual fulfillment and `payment_status: not_requested`. Existing inbox notification/reply/status tools are reused. No provider add-device call, payment approval, customer-readable order tracker, or new Firestore access rule is introduced.
