@@ -254,6 +254,11 @@
         .purchase-payment { border: 1px solid #dbe3ec; border-radius: .8rem; background: #f8fafc; padding: 1rem 1.1rem; }
         .purchase-payment span { display: block; color: #64748b; font-size: .72rem; font-weight: 750; }
         .purchase-payment strong { display: block; margin-top: .25rem; overflow-wrap: anywhere; font-size: 1rem; }
+        #new-license-form > p, #new-license-form details p { max-width: 70ch; }
+        #new-license-form .setup-consent { display: flex; align-items: flex-start; gap: .75rem; font-weight: 400; }
+        #new-license-form .setup-consent input { width: 1.1rem; height: 1.1rem; flex: 0 0 1.1rem; margin-top: .25rem; accent-color: #064e3b; }
+        #new-license-form summary { cursor: pointer; min-height: 2.75rem; padding: .6rem 0; font-weight: 600; }
+        #new-license-form summary:focus-visible { outline: 3px solid #34d399; outline-offset: 3px; }
         .renewal-license-list { display: grid; gap: .6rem; }
         .renewal-license-option { display: grid; grid-template-columns: 1rem minmax(0, 1fr); align-items: start; gap: .8rem; border: 1px solid var(--line); border-radius: .8rem; padding: .9rem 1rem; cursor: pointer; transition: border-color .2s ease, background-color .2s ease; }
         .renewal-license-option:hover, .renewal-license-option:has(input:checked) { border-color: var(--emerald); background: var(--mist); }
@@ -492,7 +497,7 @@
                         <header class="portal-page-header">
                             <div>
                                 <h1>Strong8K for <span id="strong8k-user-name"></span></h1>
-                                <p>Your complete license details are shown below. Select any credential to copy it directly into your player.</p>
+                                <p id="strong8k-page-description">Your complete license details are shown below. Select any credential to copy it directly into your player.</p>
                             </div>
                             <p id="strong8k-user-email" class="portal-page-meta"></p>
                         </header>
@@ -502,7 +507,7 @@
                                 <div class="ledger-section-head">
                                     <div>
                                         <h2 id="licenses-title">Your licenses</h2>
-                                        <p>Passwords shown here belong to each Strong8K license, not to your clubhouse account.</p>
+                                        <p id="licenses-description">Passwords shown here belong to each Strong8K license, not to your clubhouse account.</p>
                                     </div>
                                     <span id="strong8k-license-summary" class="ledger-count"></span>
                                 </div>
@@ -513,9 +518,26 @@
                                 <div class="ledger-section-head">
                                     <div>
                                         <h2 id="packages-title">Renew or add time</h2>
-                                        <p>Choose a package, send payment, and let Elliot know. Activation happens after payment is verified.</p>
+                                        <p id="packages-description">Choose a package, send payment, and let Elliot know. Activation happens after payment is verified.</p>
                                     </div>
+                                    <button type="button" id="new-license-open" class="portal-secondary" data-new-license="" aria-controls="new-license-form" aria-expanded="false">Request another license</button>
                                 </div>
+                                <form id="new-license-form" class="comm-support-form" hidden aria-labelledby="new-license-title">
+                                    <h3 id="new-license-title" class="text-lg font-black text-slate-950" tabindex="-1">Let's get you set up</h3>
+                                    <p>No license needed. Tell Elliot what you have in mind; he'll confirm the setup and payment instructions before buying anything.</p>
+                                    <div class="comm-form-row">
+                                        <label for="new-license-package">Package<select id="new-license-package" name="productId" class="portal-field"><option value="">Help me choose</option></select></label>
+                                        <label for="new-license-username">Preferred username (optional)<input id="new-license-username" name="preferredUsername" class="portal-field" maxlength="64" pattern="[A-Za-z0-9_]+" autocomplete="off" spellcheck="false" aria-describedby="new-license-username-help"></label>
+                                    </div>
+                                    <p id="new-license-username-help">Letters, numbers and underscores. Elliot will check availability; this does not reserve the name. Leave it blank if you'd like help.</p>
+                                    <label for="new-license-device">Which device will you use?<select id="new-license-device" name="device" class="portal-field" required><option value="unsure">Not sure yet</option><option value="onn">ONN 4K</option><option value="google">Google Streamer 4K</option><option value="fire">Fire Stick 4K</option><option value="other">Another device - describe below</option></select></label>
+                                    <label for="new-license-notes">Anything Elliot should know? (optional)<textarea id="new-license-notes" name="notes" class="portal-field" rows="3" maxlength="2000" placeholder="Your device, what you'd like to watch, or what you've already discussed. No passwords or payment-card details."></textarea></label>
+                                    <details><summary>The setup Elliot supports</summary><p>Use an external Android TV device such as an ONN 4K, Google Streamer 4K or Fire Stick 4K, with TiviMate Premium. EPGenius is strongly recommended for a better live-TV guide. Elliot can help you choose and set this up, but does not troubleshoot setups that do not follow these recommendations.</p></details>
+                                    <label class="setup-consent"><input type="checkbox" name="understandsSupport" required><span>I understand that Elliot supports the recommended external-device / TiviMate Premium setup. I'm happy to discuss it if I'm unsure.</span></label>
+                                    <div class="comm-composer-actions"><button id="new-license-close" type="button" class="portal-secondary">Close</button><button id="new-license-send" type="submit" class="portal-primary">Request setup</button></div>
+                                    <p id="new-license-status" role="status" aria-live="polite"></p>
+                                    <p>Elliot will reply by email from info@goelliot.vip. Sending this request does not report payment or activate a license.</p>
+                                </form>
                                 <div id="product-list" class="room-ledger"></div>
                             </section>
 
@@ -905,6 +927,6 @@
         </div>
     </dialog>
 
-    <script type="module" src="./portal-app.js?v=20261108-security"></script>
+    <script type="module" src="./portal-app.js?v=20261113-setup"></script>
 </body>
 </html>

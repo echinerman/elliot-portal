@@ -63,7 +63,25 @@ export function validateSupportInput(input) {
     if (!subject || subject.length > COMMUNICATION_LIMITS.subject || /[\r\n]/.test(subject)) throw new Error('Use a subject of 1 to 160 characters on one line.');
     if (!body || body.length > COMMUNICATION_LIMITS.body) throw new Error('Write a message of 1 to 12,000 characters.');
     if (licenseId && !/^[a-zA-Z0-9_-]{1,128}$/.test(licenseId)) throw new Error('Choose a valid license.');
-    return { subject, body, category, clientRequestId, licenseId };
+    const result = { subject, body, category, clientRequestId, licenseId };
+    if (input?.setupRequest !== undefined) {
+        if (category !== 'setup' || licenseId) throw new Error('New-license setup does not renew an existing license.');
+        result.setupRequest = validateSetupRequest(input.setupRequest);
+    }
+    return result;
+}
+
+export const SETUP_DEVICES = Object.freeze({ onn: 'ONN 4K', google: 'Google Streamer 4K', fire: 'Fire Stick 4K', other: 'Another device', unsure: 'Not sure yet' });
+
+export function validateSetupRequest(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['productId', 'preferredUsername', 'device', 'notes', 'understandsSupport'].includes(key))) throw new Error('Invalid setup request.');
+    const { productId = '', preferredUsername = '', device, notes = '', understandsSupport } = value;
+    if (typeof productId !== 'string' || (productId && !/^[a-zA-Z0-9_-]{1,128}$/.test(productId))) throw new Error('Choose a package or ask for help choosing.');
+    if (typeof preferredUsername !== 'string' || (preferredUsername && !/^[a-zA-Z0-9_]{1,64}$/.test(preferredUsername))) throw new Error('Use up to 64 letters, numbers or underscores for your preferred username.');
+    if (!Object.hasOwn(SETUP_DEVICES, device)) throw new Error('Choose your device, or Not sure yet.');
+    if (typeof notes !== 'string' || notes.length > 2000) throw new Error('Keep setup notes under 2,000 characters.');
+    if (understandsSupport !== true) throw new Error('Please acknowledge the supported setup before sending.');
+    return { productId, preferredUsername, device, notes: cleanText(notes).trim(), understandsSupport: true };
 }
 
 export function replyEnvelope(thread, body) {

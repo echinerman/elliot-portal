@@ -1,4 +1,4 @@
-import { cleanText, normalizeEmail, safePreview, validateSupportInput, replyEnvelope, correlationIds } from '../../communications-model.mjs';
+import { cleanText, normalizeEmail, safePreview, validateSupportInput, replyEnvelope, correlationIds, SETUP_DEVICES } from '../../communications-model.mjs';
 
 // Pure orchestration: n8n executes each requested Firestore call using its credential.
 // The replay adapter records completed calls, so replay never repeats a completed write.
@@ -100,7 +100,7 @@ export async function runCommunicationOperation(operation, args, io) {
     const noticeWrite = (messageId, threadId, preview) => write(`communication_notifications/${messageId}`, {
         thread_id: threadId, preview, status: 'queued', created_at: stamp, updated_at: stamp, attempts: 0
     });
-    const inbound = async ({ id, threadId, email, subject, body, accountId = '', licenseId = '', category = 'support', source, metadata = {}, secrets = [], rateKey = '', review = false, renewalId = '' }) => {
+    const inbound = async ({ id, threadId, email, subject, body, accountId = '', licenseId = '', category = 'support', source, metadata = {}, secrets = [], rateKey = '', review = false, renewalId = '', setupRequest = null }) => {
         const preview = safePreview(body, secrets);
         const title = safePreview(subject, secrets, 160) || 'Customer message';
         const result = await transact(async read => {
@@ -117,6 +117,7 @@ export async function runCommunicationOperation(operation, args, io) {
             } : {
                 subject: title, participant_email: email, account_id: accountId, license_id: licenseId,
                 category, source, status: review ? 'needs_review' : 'open', preview,
+                ...(setupRequest ? { request_type: 'new_license', setup_request: setupRequest } : {}),
                 last_inbound_id: id, last_read_inbound_id: '', last_message_at: stamp,
                 created_at: stamp, updated_at: stamp, renewal_request_id: renewalId, notification_id: id, notification_status: 'queued', notification_error: ''
             };
@@ -145,10 +146,33 @@ export async function runCommunicationOperation(operation, args, io) {
         if (!user || user.deleted || (user.auth_uid && user.auth_uid !== uid) || normalizeEmail(user.email) !== normalizeEmail(identity.email)) fail('Your account could not be verified.', 403);
         const profile = await get(`strong8k_profiles/${accountId}`);
         if (input.licenseId && !(profile?.licenses || []).some(license => license.id === input.licenseId)) fail('The selected license does not belong to this account.', 403);
-        return inbound({ id: `portal_${uid}_${input.clientRequestId}`, threadId: io.id,
+        let setupRequest = null;
+        if (input.setupRequest) {
+            const membership = await get(`users/${accountId}/memberships/strong8k`);
+            if (membership?.status !== 'active') fail('Ask Elliot to enable Strong8K access for this account.', 403);
+            const existing = await get(`communication_ingest/portal_${uid}_${input.clientRequestId}`);
+            if (existing) {
+                const saved = await get(`communication_threads/${existing.thread_id}`);
+                if (saved?.request_type !== 'new_license' || !saved.setup_request) fail('An earlier message was received without setup details. Contact Elliot to review it before submitting again.', 409);
+                return { ok: true, duplicate: true, threadId: existing.thread_id, requestType: 'new_license', httpStatus: 200 };
+            }
+            const setup = input.setupRequest;
+            let product = null;
+            if (setup.productId) {
+                const raw = await get(`strong8k_products/${setup.productId}`);
+                const duration = Number(raw?.duration_months);
+                if (!raw || raw.active === false || raw.kind !== 'renewal' || ![1, 3, 6, 12].includes(duration) || typeof raw.price !== 'number' || !Number.isFinite(raw.price) || raw.price < 0 || !raw.name) fail('That package is unavailable. Choose another package or Help me choose.', 422);
+                product = { id: raw.id, name: raw.name, price: raw.price, duration_months: duration, credits: duration };
+            }
+            setupRequest = { ...setup, product, payment_status: 'not_requested', fulfillment: 'manual' };
+            input.subject = product ? `New license setup: ${product.name}` : 'New license setup: Help me choose';
+            input.body = `Please help me get a new license set up.\n\nPackage: ${product ? `${product.name} (${product.duration_months} months, $${product.price.toFixed(2)})` : 'Help me choose'}\nPreferred username: ${setup.preferredUsername || 'To discuss'}\nDevice: ${SETUP_DEVICES[setup.device]}\n\n${setup.notes || 'No additional notes.'}\n\nI understand Elliot supports the recommended external Android TV / TiviMate Premium setup, recommends EPGenius, and does not troubleshoot unsupported setups. Please confirm setup and payment instructions before purchasing. This request does not report or verify payment.`;
+        }
+        const result = await inbound({ id: `portal_${uid}_${input.clientRequestId}`, threadId: io.id,
             email: normalizeEmail(identity.email), subject: input.subject, body: input.body, accountId,
             licenseId: input.licenseId, category: input.category, source: 'portal', secrets: secretValues(profile),
-            rateKey: `${uid}_${Math.floor(now / 60000)}` });
+            rateKey: `${uid}_${Math.floor(now / 60000)}`, setupRequest });
+        return setupRequest ? { ...result, requestType: 'new_license' } : result;
     }
 
     if (operation === 'ingest') {

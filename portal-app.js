@@ -1,5 +1,5 @@
 import { CONFIG } from './config.js?v=20261108-security';
-import { bindPortalSupport } from './portal-support.js?v=20261102-inbox';
+import { bindPortalSupport, bindPortalSetup } from './portal-support.js?v=20261113-setup';
 import {
     APP_DEFINITIONS,
     APP_IDS,
@@ -132,6 +132,7 @@ const PLAYOFF_SECTIONS = [
 ];
 const SECTIONS_DEFAULT_ON = new Set(['standings', 'picksBoard']);
 const LS_VISIBLE_KEY = 'playoff_visible_sections';
+let setupFlow;
 
 document.addEventListener('DOMContentLoaded', () => {
     renderPortalChrome();
@@ -139,6 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
     bindNoAccessEvents();
     bindStrong8kEvents();
     bindPortalSupport({ auth, state, config: CONFIG });
+    setupFlow = bindPortalSetup({ auth, state, config: CONFIG });
     bindPlayoffEvents();
     bindSharedActions();
     setView('auth-view');
@@ -895,8 +897,8 @@ async function loadStrong8kApp() {
         ))
     ]);
     const products = mergeStrong8kProducts(
-        productsSnap.docs.map(item => ({ id: item.id, ...item.data() })),
-        legacyProductsSnap.docs.map(item => ({ id: item.id, ...item.data() }))
+        productsSnap.docs.map(item => ({ ...item.data(), id: item.id })),
+        legacyProductsSnap.docs.map(item => ({ ...item.data(), id: item.id }))
     ).filter(isSelectableStrong8kRenewal);
 
     const hasEPGenius = profile.licenses.some(license => license.epgenius_url && String(license.epgenius_url).trim() !== '');
@@ -939,6 +941,11 @@ function renderStrong8k() {
     byId('strong8k-user-email').textContent = state.authUser.email;
     byId('contact-link').href = CONFIG.CONTACT_LINK;
     const licenseCount = profile.licenses?.length || 0;
+    byId('strong8k-page-description').textContent = licenseCount ? 'Your complete license details are shown below. Select any credential to copy it directly into your player.' : 'A little help getting started. Request setup below, and Elliot will work through the details with you.';
+    byId('licenses-description').textContent = licenseCount ? 'Passwords shown here belong to each Strong8K license, not to your clubhouse account.' : 'Once Elliot has set up your license, you can copy its credentials straight into your player.';
+    byId('packages-title').textContent = licenseCount ? 'Renew or add time' : 'Get set up';
+    byId('packages-description').textContent = licenseCount ? 'Renew an existing license, or request another one. New licenses are set up personally by Elliot.' : 'Choose a package or ask for help choosing. Elliot will confirm the setup and payment instructions with you.';
+    byId('new-license-open').textContent = licenseCount ? 'Request another license' : 'Help me get set up';
     byId('strong8k-license-summary').textContent = `${licenseCount} ${licenseCount === 1 ? 'license' : 'licenses'}`;
 
     renderStrong8kLicenses(profile);
@@ -995,9 +1002,9 @@ function renderStrong8kLicenses(profile) {
     const licenses = profile.licenses || [];
     if (!licenses.length) {
         container.innerHTML = `
-            <div class="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center">
-                <p class="font-black text-slate-950">No licenses have been added yet.</p>
-                <p class="mt-2 text-sm text-slate-500">If you recently paid, Elliot may still be preparing your access.</p>
+            <div class="py-6">
+                <p class="font-black text-slate-950">Your license details will live here.</p>
+                <p class="mt-2 text-sm text-slate-600">New here? Request setup below. If you've already arranged access or sent payment, contact Elliot so he can check your record.</p>
             </div>
         `;
         return;
@@ -1102,8 +1109,8 @@ function renderStrong8kProducts(products) {
     if (!products.length) {
         list.innerHTML = `
             <div class="py-8 text-center">
-                <p class="font-black text-slate-950">No renewal packages are available right now.</p>
-                <p class="mt-2 text-sm text-slate-500">Contact Elliot if your license is close to expiring.</p>
+                <p class="font-black text-slate-950">No packages are available right now.</p>
+                <p class="mt-2 text-sm text-slate-600">You can still ask Elliot for help getting set up.</p>
             </div>
         `;
         return;
@@ -1120,7 +1127,7 @@ function renderStrong8kProducts(products) {
             <span class="room-ledger-icon"><i class="fa-solid ${isDonation ? 'fa-heart' : 'fa-rotate'}" aria-hidden="true"></i></span>
             <span>
                 <span class="room-ledger-title">${escapeHtml(product.name)}</span>
-                <span class="room-ledger-copy block">${CONFIG.CURRENCY_SYMBOL}${Number(product.price || 0).toFixed(2)}${isDonation ? ' · Manual donation' : ` · Adds ${escapeHtml(formatStrong8kDuration(product.duration_months))}`}${pendingCount ? ` · ${pendingCount} pending` : ''}</span>
+                <span class="room-ledger-copy block">${CONFIG.CURRENCY_SYMBOL}${Number(product.price || 0).toFixed(2)}${isDonation ? ' · Manual donation' : ` · ${state.strong8k.profile?.licenses?.length ? 'Adds ' : ''}${escapeHtml(formatStrong8kDuration(product.duration_months))}`}${pendingCount ? ` · ${pendingCount} pending` : ''}</span>
             </span>
             <button type="button" class="portal-secondary room-ledger-action" data-choose-product="${escapeAttribute(product.id)}">${isDonation ? 'Donation details' : 'Choose package'}</button>
         `;
@@ -1217,6 +1224,11 @@ function openPurchaseModal(productId) {
     const product = state.strong8k.products.find(item => item.id === productId);
     if (!product) {
         showToast('That package is no longer available. Refresh and try again.', 'error');
+        return;
+    }
+
+    if (product.kind === 'renewal' && !(state.strong8k.profile?.licenses || []).length) {
+        setupFlow.open(product.id);
         return;
     }
 

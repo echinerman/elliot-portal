@@ -104,6 +104,14 @@ The trusted playoff pick workflow is generated separately by `playoff-picks.work
 
 ## Verification Commands
 
+### New-License Intake
+
+The existing support POST accepts an optional validated `setupRequest` only with category `setup` and no selected license. It requires a verified, non-archived account with active canonical Strong8K membership. Optional package IDs must resolve to an active canonical product; price, duration and linked credits are built server-side. Missing packages use Help me choose. The native workflow remains provider-write-free.
+
+Intake creates a durable `communication_threads` conversation with `request_type: new_license`, structured `setup_request`, a readable customer message and the existing queued phone notice. Its payment status is `not_requested`; fulfillment remains manual. Existing replies continue from info@goelliot.vip, and existing conversation statuses track correspondence, not payment or license activation. Stable customer request IDs protect retries, including when a previously saved package was later disabled. Support responses include `requestType: new_license` only after the structured request has been stored or found as a duplicate.
+
+Regenerate the workflow bundle, then replace only **Communications - Portal support message** in the coordinated release. The frontend requires the new structured receipt; deploy this worker first. Preserve credential IDs, runtime switches, payload-retention settings and the existing public route. No new webhook, collection or access grant is needed. Do not deploy until the root README's security rollout gates pass.
+
 ```powershell
 node --test tests/*.test.mjs
 node tests/communications-browser.mjs

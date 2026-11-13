@@ -15,11 +15,11 @@ const dv = v => v.stringValue ?? v.booleanValue ?? (v.integerValue !== undefined
 const decode = fields => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, dv(value)]));
 
 function memoryStore(extra = {}) {
-    const data = new Map(Object.entries({
+    const data = new Map(Object.entries(structuredClone({
         'communication_config/runtime': { enabled: true, sending_enabled: true, notifications_enabled: true },
         'account_links/auth-1': { account_id: 'account-1', email: 'friend@example.com' }, 'users/account-1': { full_name: 'Example Friend', email: 'friend@example.com' },
         'strong8k_profiles/account-1': { licenses: [{ id: 'license-1', username_8k: 'frienduser', password_8k: 'hiddenpass' }] }, ...extra
-    }));
+    })));
     const root = 'projects/elliotvip/databases/(default)/documents/';
     const raw = (path, value) => ({ name: root + path, fields: encode(value), updateTime: new Date(now).toISOString() });
     const calls = []; let conflicts = 0;
@@ -52,6 +52,90 @@ function memoryStore(extra = {}) {
     const run = (op, args = {}, id = threadId) => runCommunicationOperation(op, args, { now, id, request });
     return { data, calls, run, request, conflict: count => { conflicts = count; } };
 }
+
+const setupInput = { ...valid, category: 'setup', licenseId: '', setupRequest: { productId: 'year', preferredUsername: 'friend_tv', device: 'google', notes: 'Help with setup please.', understandsSupport: true } };
+const setupRecords = {
+    'users/account-1/memberships/strong8k': { status: 'active' },
+    'strong8k_profiles/account-1': { licenses: [] },
+    'strong8k_products/year': { name: '1 Year', price: 70, duration_months: 12, credits: 99, kind: 'renewal', active: true }
+};
+
+test('new-license request needs no license and snapshots trusted price and linked credits', async () => {
+    const store = memoryStore(setupRecords);
+    const result = await store.run('support', { input: setupInput, identity });
+    assert.equal(result.requestType, 'new_license');
+    const thread = store.data.get('communication_threads/' + threadId);
+    assert.equal(thread.license_id, '');
+    assert.equal(thread.request_type, 'new_license');
+    assert.deepEqual(thread.setup_request.product, { id: 'year', name: '1 Year', price: 70, duration_months: 12, credits: 12 });
+    assert.equal(thread.setup_request.fulfillment, 'manual');
+    assert.equal(thread.setup_request.payment_status, 'not_requested');
+    const text = store.data.get(`communication_threads/${threadId}/messages/portal_auth-1_${valid.clientRequestId}`).body;
+    assert.match(text, /friend_tv/); assert.match(text, /Google Streamer/); assert.match(text, /does not report or verify payment/);
+    assert.ok(![...store.data.keys()].some(key => key.startsWith('strong8k_renewal_requests/')));
+    assert.deepEqual(store.data.get('strong8k_profiles/account-1').licenses, []);
+});
+
+test('help choosing needs neither a package nor saved credentials; additional-license intake leaves licenses intact', async () => {
+    const store = memoryStore(setupRecords);
+    store.data.get('strong8k_profiles/account-1').licenses = [{ id: 'keep-me' }];
+    await store.run('support', { input: { ...setupInput, setupRequest: { ...setupInput.setupRequest, productId: '', preferredUsername: '', device: 'unsure' } }, identity });
+    assert.equal(store.data.get('communication_threads/' + threadId).setup_request.product, null);
+    assert.deepEqual(store.data.get('strong8k_profiles/account-1').licenses, [{ id: 'keep-me' }]);
+});
+
+test('setup retries return the same conversation even if the package was subsequently disabled', async () => {
+    const store = memoryStore(setupRecords);
+    await store.run('support', { input: setupInput, identity });
+    store.data.get('strong8k_products/year').active = false;
+    const result = await store.run('support', { input: setupInput, identity }, 'different_generated_thread');
+    assert.equal(result.duplicate, true); assert.equal(result.requestType, 'new_license'); assert.equal(result.threadId, threadId);
+    assert.equal([...store.data.keys()].filter(key => key.startsWith('communication_notifications/')).length, 1);
+});
+
+test('a receipt from an older generic-support worker cannot confirm structured setup', async () => {
+    const store = memoryStore({ ...setupRecords,
+        [`communication_ingest/portal_auth-1_${valid.clientRequestId}`]: { thread_id: threadId },
+        [`communication_threads/${threadId}`]: { category: 'setup', account_id: 'account-1' }
+    });
+    await assert.rejects(store.run('support', { input: setupInput, identity }), /earlier message was received without setup details/);
+    assert.ok(!store.calls.some(call => call.url.endsWith(':commit')));
+});
+
+test('setup rejects forged commercial fields, invalid usernames, missing consent and renewal license IDs', async () => {
+    for (const change of [{ price: 1 }, { productId: '../x' }, { preferredUsername: '<script>' }, { device: 'constructor' }, { notes: 'x'.repeat(2001) }, { understandsSupport: false }]) {
+        assert.throws(() => validateSupportInput({ ...setupInput, setupRequest: { ...setupInput.setupRequest, ...change } }));
+    }
+    assert.throws(() => validateSupportInput({ ...setupInput, licenseId: 'license-1' }));
+    assert.throws(() => validateSupportInput({ ...setupInput, category: 'renewal' }));
+});
+
+test('setup rejects inactive packages, missing membership, archived and unverified accounts before committing', async () => {
+    for (const patch of [
+        { 'strong8k_products/year': { ...setupRecords['strong8k_products/year'], active: false } },
+        { 'users/account-1/memberships/strong8k': { status: 'disabled' } },
+        { 'users/account-1': { email: 'friend@example.com', deleted: true } }
+    ]) {
+        const store = memoryStore({ ...setupRecords, ...patch });
+        await assert.rejects(store.run('support', { input: setupInput, identity }));
+        assert.ok(!store.calls.some(call => call.url.endsWith(':commit')));
+    }
+    const store = memoryStore(setupRecords);
+    await assert.rejects(store.run('support', { input: setupInput, identity: { users: [{ ...identity.users[0], emailVerified: false }] } }));
+});
+
+test('generated native replay executes a new-license setup with no provider call', async () => {
+    const source = buildCommunicationWorkflows()[0].nodes.find(node => node.name === 'Support step').parameters.jsCode;
+    const step = new (Object.getPrototypeOf(async function () {}).constructor)('$json', source);
+    const store = memoryStore(setupRecords);
+    let input = { op: 'support', args: { input: setupInput, identity }, now, id: threadId, history: [] }, done = false;
+    for (let count = 0; count < 40; count++) {
+        const output = (await step(input))[0].json;
+        if (output.done) { assert.equal(output.result.requestType, 'new_license'); done = true; break; }
+        input = { ...output, history: [...output.history, await store.request(output.request)] };
+    }
+    assert.ok(done); assert.ok(store.calls.every(call => call.url.startsWith('https://firestore.googleapis.com/')));
+});
 
 test('validates bounded support inputs and rejects header injection', () => {
     assert.deepEqual(validateSupportInput(valid), valid);

@@ -1,5 +1,5 @@
 import { CONFIG } from './config.js?v=20261108-security';
-import { createCommunicationsWorkspace } from './communications-ui.js?v=20261104-conversations';
+import { createCommunicationsWorkspace } from './communications-ui.js?v=20261113-setup';
 import {
     APP_DEFINITIONS,
     APP_IDS,

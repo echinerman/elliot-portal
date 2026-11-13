@@ -36,7 +36,22 @@ The evidence file needs `projectId`, `captured_at`, `accounts_complete`, `operat
 - Closing a manually completed or cancelled renewal request releases only its own duplicate lock in the same transaction. This does not process a renewal, issue a refund, or send mail. Audit historical orphan locks manually before releasing them.
 - Renewal intake verifies the stored account and license, not client-provided credentials. Notification scanning persists a bounded page offset so old processed requests cannot permanently hide newer ones or exhaust n8n's replay limit.
 
-## Verification
+## New-License Setup
+
+No-license profiles now offer Get set up instead of the renewal license picker. Existing customers retain renewal and can explicitly Request another license. Neither path classifies a profile as a prospect or changes licenses automatically. Help me choose requires neither a package nor a preferred username.
+
+The inline form submits a `setupRequest` through the existing authenticated support endpoint. The backend verifies the account and canonical Strong8K membership, checks any chosen canonical package, and derives price, duration and credits from the stored product. The existing conversation stores `request_type: new_license` and `setup_request`; its body and admin context explain manual fulfillment and `payment_status: not_requested`. Existing inbox notification/reply/status tools are reused. No provider add-device call, payment approval, customer-readable order tracker, or new Firestore access rule is introduced.
+
+Same-details retries reuse a per-account request ID, including after reload in the same browser tab. Session storage contains only an ID and SHA-256 payload digest, never the entered notes/username. Form contents survive errors and closing/reopening, but are not restored after reload. The success receipt requires the backend's `requestType: new_license`, so an older support worker cannot silently claim structured intake succeeded. Inactive or deleted products are rejected unless the request was already durably received.
+
+Deploy the generated **Portal support message** worker before the dependent pages. It embeds the updated model and database code at generation time. Do not replace/activate unrelated workers, run setup initializers, or merge the pending security branch into live hosting incidentally. The existing audit release gate still applies. Validate with synthetic profiles first; no real mail or purchases are required for regression tests.
+
+```powershell
+node --test tests/communications.test.mjs
+node tests/new-client-browser.mjs
+```
+
+## Regression Commands
 
 ```powershell
 node --test tests/*.test.mjs
