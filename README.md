@@ -4,6 +4,17 @@ Private Firebase-backed customer portal and operator console. Static pages are h
 
 ## Security release: rollout gate
 
+### Combined Release: December 11, 2026
+
+The combined onboarding and security release is deployed. GitHub Pages successfully published commit `9ee2799`; the dependent portal/admin JavaScript matches the live assets. Firestore rules were published through the signed-in console at 1:17 PM Toronto time and reloaded/copied back to verify the complete source matches the emulator-tested rules. The November preparation notes below are historical, not outstanding deployment blockers.
+
+- Approved, version-guarded migrations normalized 33 missing `users.deleted` flags, preserved all seven archived profiles, and resolved the five reviewed completed-series deadlines as Toronto daylight time (`-04:00`). Read-back found zero missing/nonboolean archive flags.
+- The fresh private inventory covers 41 profiles and all 31 visible Firebase Auth UID/email records, with no ownership mismatches, no account links, and the existing operator UID role confirmed. The console does not expose email-verification flags: those remain explicitly unknown. No temporary Auth credential scope was needed or added.
+- Fresh private n8n/database/config/key and 327-document Firestore logical backups have off-VM copies. Isolated Postgres recovery verified 27 workflows and five encrypted credentials; isolated Firestore recovery compared all 327 document field payloads. The logical snapshot excludes Auth, indexes, rules and create/update metadata.
+- Eight backend workflows are published and active. The exact `/webhook/playoff-picks` tunnel route was added without widening the allowlist. Outbound email and phone alerts were paused only for the controlled restart, after confirming zero in-flight claims; both original delivery flags were restored and read back as enabled.
+- All 86 unit tests, synthetic onboarding/security browser tests, and today's actual Firestore-rules emulator checks pass. A disposable native live-Firestore test saved valid picks, rejected locked-round and revoked-membership writes, and confirmed cleanup. Public support/pick endpoints returned CORS preflight 204 and invalid-session 401. The private rollout checker returned `ready: true` with no blockers.
+- Read-only live browser checks confirmed signed-in admin access and the new-license setup form, including Help me choose and no prerequisite license. No customer message, provider purchase or renewal was used as a test. A signed-in public pick-save round trip and a full live new-customer registration/claim remain untested; fixtures and emulator tests cover their storage/security behavior.
+
 The audit-fix source requires coordinated backend, Firestore rules, and frontend deployment. Do not push the dependent pages to the live hosting branch before the backend is ready.
 
 1. Verify the signed-in operator's **Firebase UID** has `roles/{uid}.platform_admin: true`. Email is no longer an admin fallback. Do not guess a UID or auto-promote matching email records.
