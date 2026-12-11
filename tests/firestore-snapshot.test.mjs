@@ -16,7 +16,8 @@ test('snapshot walks every page and missing parents without creating phantom doc
 });
 
 test('snapshot workflow is manual, inactive, read-only and retains no execution payloads', () => {
-    const workflow = buildSnapshotWorkflow();
+    assert.throws(() => buildSnapshotWorkflow('../not-a-date'));
+    const workflow = buildSnapshotWorkflow('20261211');
     assert.equal(workflow.active, false);
     assert.equal(workflow.settings.saveDataSuccessExecution, 'none');
     assert.equal(workflow.settings.saveDataErrorExecution, 'none');
@@ -24,6 +25,7 @@ test('snapshot workflow is manual, inactive, read-only and retains no execution 
     assert.ok(!workflow.nodes.some(node => /webhook|scheduleTrigger/.test(node.type)));
     for (const node of workflow.nodes.filter(node => node.type.endsWith('.code'))) assert.doesNotThrow(() => new Function(node.parameters.jsCode));
     assert.ok(!JSON.stringify(workflow).includes(':commit'));
+    assert.equal(workflow.nodes.find(node => node.name === 'Save private snapshot').parameters.fileName, '/home/node/.n8n-files/release-backup/firestore-release-20261211.json');
 });
 
 test('restore rejects incomplete or cross-project snapshots and non-loopback targets', async () => {

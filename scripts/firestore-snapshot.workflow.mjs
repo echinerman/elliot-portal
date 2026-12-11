@@ -26,7 +26,9 @@ export function advanceSnapshot(state, body, status) {
     return state;
 }
 
-export function buildSnapshotWorkflow() {
+export function buildSnapshotWorkflow(date = new Date().toISOString().slice(0, 10).replaceAll('-', '')) {
+    if (!/^\d{8}$/.test(date)) throw new Error('Use an explicit YYYYMMDD snapshot date.');
+    const filename = `firestore-release-${date}.json`;
     const w = makeWorkflow('goelliotSnapshot20261113', 'Release - Private read-only Firestore snapshot');
     const trigger = w.node('Manual snapshot', 'manualTrigger', {});
     const init = w.code('Initialize snapshot', `return [{json:{root:${JSON.stringify(root)},readTime:new Date(Date.now()-1000).toISOString(),queue:[{kind:'collections',parent:${JSON.stringify(root)}}],documents:[],seen:[],requests:0}}];`);
@@ -44,8 +46,8 @@ return [{json:{...state,done:false,request}}];`);
     const merge = w.node('Snapshot state and response', 'merge', { mode: 'combine', combineBy: 'combineByPosition', options: {} });
     const advance = w.code('Record snapshot page', advanceSnapshot.toString() + `\nconst {body,statusCode,headers,error,...state}=$json;delete state.request;delete state.done;return [{json:advanceSnapshot(state,body,statusCode)}];`);
     const finish = w.code('Complete private snapshot', `return [{json:{format:'goelliot.firestore.snapshot.v1',projectId:'elliotvip',readTime:$json.readTime,complete:true,requests:$json.requests,documents:$json.documents}}];`);
-    const file = w.node('Encode private snapshot', 'convertToFile', { operation: 'toJson', mode: 'each', binaryPropertyName: 'data', options: { fileName: 'firestore-release-20261113.json' } }, { typeVersion: 1.1 });
-    const save = w.node('Save private snapshot', 'readWriteFile', { operation: 'write', fileName: '/home/node/.n8n-files/release-backup/firestore-release-20261113.json', dataPropertyName: 'data', options: { append: false } }, { typeVersion: 1 });
+    const file = w.node('Encode private snapshot', 'convertToFile', { operation: 'toJson', mode: 'each', binaryPropertyName: 'data', options: { fileName: filename } }, { typeVersion: 1.1 });
+    const save = w.node('Save private snapshot', 'readWriteFile', { operation: 'write', fileName: '/home/node/.n8n-files/release-backup/' + filename, dataPropertyName: 'data', options: { append: false } }, { typeVersion: 1 });
     w.edge(trigger, init); w.edge(init, prepare); w.edge(prepare, more);
     w.edge(more, read); w.edge(more, merge, 0, 0); w.edge(more, finish, 1);
     w.edge(read, get); w.edge(read, post, 1); w.edge(get, merge, 0, 1); w.edge(post, merge, 0, 1);
@@ -54,4 +56,4 @@ return [{json:{...state,done:false,request}}];`);
     return { ...w.finish(), settings: { ...w.finish().settings, executionTimeout: 1200 } };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) console.log(JSON.stringify([buildSnapshotWorkflow()]));
+if (process.argv[1] === fileURLToPath(import.meta.url)) console.log(JSON.stringify([buildSnapshotWorkflow(process.argv[2])]));
